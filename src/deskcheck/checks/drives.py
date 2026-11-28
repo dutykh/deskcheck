@@ -228,7 +228,8 @@ def _nvme(ctx, section, cfg, path, nvme, model, subject, info) -> tuple[Level, l
                     hint="Copy what matters from it now, and replace it.")
         level = Level.CRITICAL
     if used is not None:
-        wear = ctx.graded(f"drives.wear:{subject}", float(used), cfg["wear_notice_pct"], cfg["wear_warning_pct"], None)
+        wear = ctx.graded(f"drives.wear:{subject}", float(used), cfg["wear_notice_pct"], cfg["wear_warning_pct"], None,
+                          margin=1)
         if wear > Level.OK:
             section.add(f"drives.wear:{subject}", wear, f"The drive {model} is {used} % worn, by its own count.",
                         hint="It still works; plan its replacement.")
@@ -246,7 +247,7 @@ def _nvme(ctx, section, cfg, path, nvme, model, subject, info) -> tuple[Level, l
         section.add(f"drives.temperature:{subject}", Level.WARNING,
                     f"The drive {model} is at {temperature:.0f} °C, beyond its limit of {warning_c:.0f} °C.")
         level = max(level, Level.WARNING)
-    if selftest and selftest not in ("success", "inprogress", "aborted", "never", ""):
+    if selftest in ("fatal_error", "known_seg_fail", "unknown_seg_fail"):
         section.add(f"drives.selftest:{subject}", Level.WARNING,
                     f"The last self-test of the drive {model} ended with '{selftest}'.")
         level = max(level, Level.WARNING)
@@ -254,9 +255,10 @@ def _nvme(ctx, section, cfg, path, nvme, model, subject, info) -> tuple[Level, l
 
 
 def _ata(section, ata, model, subject, info) -> tuple[Level, list[str]]:
-    failing = bool(ata.get("SmartFailing"))
-    bad = int(ata.get("SmartNumBadSectors") or 0)
-    attrs_failing = int(ata.get("SmartNumAttributesFailing") or 0)
+    read = int(ata.get("SmartUpdated") or 0) > 0
+    failing = read and bool(ata.get("SmartFailing"))
+    bad = max(0, int(ata.get("SmartNumBadSectors") or 0)) if read else 0
+    attrs_failing = max(0, int(ata.get("SmartNumAttributesFailing") or 0)) if read else 0
     temperature = _celsius(ata.get("SmartTemperature"))
     seconds = ata.get("SmartPowerOnSeconds")
     info.update({"kind": "ata", "failing": failing, "bad_sectors": bad, "attributes_failing": attrs_failing,
@@ -267,6 +269,8 @@ def _ata(section, ata, model, subject, info) -> tuple[Level, list[str]]:
     level = Level.OK
     if not ata.get("SmartSupported"):
         return level, ["no SMART data"]
+    if not read:
+        return level, ["SMART not read yet (the drive may be asleep)"]
     parts.append("SMART says failing" if failing else "SMART healthy")
     if bad:
         parts.append(f"{fmt.plural(bad, 'bad sector')}")

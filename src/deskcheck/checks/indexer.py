@@ -16,6 +16,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import shlex
 
 SCHEMA = "org.freedesktop.Tracker3.Miner.Files"
 PROCESSES = ("localsearch-3", "localsearch", "tracker-miner-f", "tracker-extract")
@@ -81,6 +82,14 @@ def errors_recorded(home: str) -> int | None:
         return None
 
 
+def _shell_word(text: str) -> str:
+    """The text as one word for a shell: in double quotes when nothing inside them is special, which
+    reads best, and quoted by shlex otherwise."""
+    if not any(c in text for c in '"$`\\!'):
+        return f'"{text}"'
+    return shlex.quote(text)
+
+
 def gsettings_argv(key: str) -> list[str]:
     return ["gsettings", "get", SCHEMA, key]
 
@@ -116,7 +125,7 @@ def inspect(ctx, section, cloud_mounts) -> dict | None:
         watches = sum(p.watch_devs.get(mount.kernel_dev, 0) for p in indexers)
         name = os.path.basename(path.rstrip("/"))
         wanted = ignored + [name]
-        listing = "[" + ", ".join("'" + item.replace("'", "\\'") + "'" for item in wanted) + "]"
+        listing = "[" + ", ".join("'" + item.replace("\\", "\\\\").replace("'", "\\'") + "'" for item in wanted) + "]"
         evidence = []
         if watches:
             evidence.append(f"it holds {watches:,} file watches on it")
@@ -128,7 +137,7 @@ def inspect(ctx, section, cloud_mounts) -> dict | None:
         section.add(f"indexer.cloud:{display}", Level.NOTICE, message,
                     hint=f"Adding the folder name '{name}' to the folders the indexer ignores stops it "
                          "(the setting takes names, not paths).",
-                    command=f'gsettings set {SCHEMA} ignored-directories "{listing}"')
+                    command=f"gsettings set {SCHEMA} ignored-directories {_shell_word(listing)}")
         section.rows.append(Row(Level.NOTICE, "search indexer", f"reads {display}"
                                 + (f" ({watches:,} watches on it)" if watches else ""),
                                 key=f"indexer.cloud:{display}"))

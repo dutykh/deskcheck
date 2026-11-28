@@ -127,12 +127,10 @@ def probe_mounts(ctx: Context, prober: Prober) -> None:
         else:
             alone.append(mount)
     jobs: list[Job] = []
-    if local:
-        local.sort(key=lambda m: (m.point != b"/", m.point))
-        job = Job(tag="local disks", op="statvfs", paths=[m.point for m in local])
+    for mount in sorted(local, key=lambda m: (m.point != b"/", m.point)):
+        job = Job(tag=mount.path, op="statvfs", paths=[mount.point])
         jobs.append(job)
-        for index, mount in enumerate(local):
-            ctx.jobs[mount.point] = (job, index)
+        ctx.jobs[mount.point] = (job, 0)
     for mount in alone:
         job = Job(tag=mount.path, op="statvfs", paths=[mount.point])
         jobs.append(job)

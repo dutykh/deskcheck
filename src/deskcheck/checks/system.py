@@ -55,7 +55,7 @@ def newest_kernel(host) -> str | None:
         names = os.listdir(host.path("boot"))
     except OSError:
         return None
-    versions = [n[len("vmlinuz-"):] for n in names if n.startswith("vmlinuz-") and not n.endswith(".old")]
+    versions = [n[len("vmlinuz-"):] for n in names if re.match(r"vmlinuz-\d", n) and not n.endswith(".old")]
     return max(versions, key=_version_key) if versions else None
 
 

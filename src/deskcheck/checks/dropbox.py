@@ -20,6 +20,7 @@ import os
 import socket
 import sqlite3
 import time
+import urllib.parse
 
 READ_ONLY = {"get_dropbox_status", "needs_link", "icon_overlay_file_status", "get_ignore_set"}
 MAX_REPLY = 64 * 1024
@@ -116,14 +117,14 @@ def last_sync(home: str) -> float | None:
         if not os.path.exists(path):
             continue
         try:
-            connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
+            connection = sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=ro", uri=True, timeout=1)
             try:
                 row = connection.execute("SELECT max(timestamp) FROM sync_history").fetchone()
             finally:
                 connection.close()
-        except sqlite3.Error:
+            value = float(row[0]) if row and row[0] else None
+        except (sqlite3.Error, TypeError, ValueError):
             continue
-        if row and row[0]:
-            value = float(row[0])
+        if value is not None:
             newest = value if newest is None else max(newest, value)
     return newest

@@ -261,12 +261,12 @@ def _clean(value):
     if isinstance(value, bytes):
         return fmt.safe(value)
     if isinstance(value, str):
-        return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+        return fmt.text(value)
     if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
         return None
     return value
 
 
 def error_json(message: str) -> str:
-    return json.dumps({"schema": SCHEMA, "program": "deskcheck", "status": "unknown", "exit_code": 3,
-                       "error": message}, ensure_ascii=False) + "\n"
+    return json.dumps(_clean({"schema": SCHEMA, "program": "deskcheck", "status": "unknown", "exit_code": 3,
+                              "error": message}), ensure_ascii=False) + "\n"

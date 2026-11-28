@@ -20,13 +20,13 @@ import copy
 import fnmatch
 import json
 import os
-import time
 
 from deskcheck import fmt
 from deskcheck.checks import dropbox, indexer, pcloud
 from deskcheck.checks.disks import measure, silence_finding
 from deskcheck.history import fill_level, fit
 from deskcheck.model import Level, Row, Section, SummaryLine
+from deskcheck.savings import tree_size
 
 PRESETS: dict[str, dict] = {
     "pcloud": {"name": "pCloud", "processes": ["pcloud.bin", "pcloud"], "mount": "~/pCloudDrive",
@@ -102,40 +102,15 @@ def specs(ctx) -> list[dict]:
         spec["found"] = "settings"
         if not spec["name"]:
             spec["name"] = PRESETS.get(kind, {}).get("name", kind)
+        same = [s for s in out if s["name"] == spec["name"] or (kind in PRESETS and s["kind"] == kind)]
+        out = [s for s in out if s not in same]
         if spec["enabled"]:
-            out = [s for s in out if s["name"] != spec["name"]]
             out.append(spec)
-        else:
-            out = [s for s in out if s["name"] != spec["name"] and s["kind"] != kind]
     return out
 
 
 def _expand(ctx, path: str) -> str:
     return os.path.normpath(os.path.expanduser(path.replace("~", ctx.host.home, 1) if path.startswith("~") else path))
-
-
-def _folder_size(path: str, budget: float = 1.0) -> tuple[int, bool]:
-    """Allocated bytes under a local folder, within a time budget; returns (bytes, complete)."""
-    total = 0
-    stop = time.monotonic() + budget
-    stack = [path]
-    while stack:
-        if time.monotonic() > stop:
-            return total, False
-        current = stack.pop()
-        try:
-            with os.scandir(current) as entries:
-                for entry in entries:
-                    try:
-                        st = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        continue
-                    total += st.st_blocks * 512
-                    if entry.is_dir(follow_symlinks=False):
-                        stack.append(entry.path)
-        except OSError:
-            continue
-    return total, True
 
 
 def _command_json(result) -> dict | None:
@@ -267,8 +242,9 @@ def inspect_client(ctx, section, spec, covered) -> dict:
     elif spec["folder"]:
         folder = _expand(ctx, spec["folder"])
         info["folder"] = ctx.display(folder)
-        if ctx.mounts.is_safe(folder):
-            if os.path.isdir(folder):
+        resolved, safe = ctx.mounts.safe_resolve(folder)
+        if safe:
+            if os.path.isdir(resolved):
                 parts.append(f"folder {ctx.display(folder)}")
             elif running:
                 section.add(f"cloud.folder:{name}", Level.NOTICE,
@@ -302,8 +278,9 @@ def inspect_client(ctx, section, spec, covered) -> dict:
     caches = []
     for cache in spec["caches"]:
         folder = _expand(ctx, cache)
-        if ctx.mounts.is_safe(folder) and os.path.isdir(folder):
-            size, complete = _folder_size(folder)
+        resolved = ctx.mounts.touchable(folder)
+        if resolved is not None and os.path.isdir(resolved):
+            size, complete = tree_size(resolved, budget=1.0)
             caches.append({"path": ctx.display(folder), "size": size, "complete": complete})
             parts.append(f"cache {fmt.size(size)}{'' if complete else ' or more'}")
     info["caches"] = caches
@@ -420,7 +397,8 @@ def _dropbox(ctx, section, name, running, parts, brief, info) -> Level:
         info["last_sync"] = last
         parts.append(f"last file synchronised {fmt.when(last, ctx.now)}")
     for folder in folders:
-        if ctx.mounts.is_safe(folder) and not os.path.isdir(folder) and running:
+        resolved, safe = ctx.mounts.safe_resolve(folder)
+        if safe and not os.path.isdir(resolved) and running:
             section.add(f"cloud.folder:{name}", Level.WARNING,
                         f"The folder {ctx.display(folder)} of {name} is missing.")
             level = max(level, Level.WARNING)
@@ -468,6 +446,13 @@ def inspect_watches(ctx, section) -> dict | None:
         return None
     instances, watches = ctx.procs.instances, ctx.procs.watches
     out = {"instances": instances, "max_instances": max_instances, "watches": watches, "max_watches": max_watches}
+    short = {"instances": max_instances, "watches": max_watches}
+    for kind, used, top in (("instances", instances, max_instances), ("watches", watches, max_watches)):
+        if 100.0 * used / top >= cfg["notice_pct"]:
+            short[kind] = top * 4
+    raise_both = (f"printf 'fs.inotify.max_user_instances = {short['instances']}\\n"
+                  f"fs.inotify.max_user_watches = {short['watches']}\\n' | sudo tee /etc/sysctl.d/60-inotify.conf "
+                  "&& sudo sysctl --system")
     parts = []
     level = Level.OK
     for kind, used, top, attr in (("instances", instances, max_instances, "instances"),
@@ -481,14 +466,11 @@ def inspect_watches(ctx, section) -> dict | None:
         parts.append(f"{word} {used:,} of {top:,} ({fmt.pct(pct)})")
         out[f"{kind}_pct"] = round(pct, 1)
         if step > Level.OK:
-            setting = f"max_user_{kind}"
-            proposed = top * 4
             section.add(key, step, f"Your programs use {used:,} of the {top:,} {word} the system allows "
                         f"({fmt.pct(pct)}); the most: {users}.",
                         hint="Sync clients and editors stop noticing changes when they run out; the limit "
                              "can be raised (this needs your password).",
-                        command=f"echo fs.inotify.{setting}={proposed} | sudo tee /etc/sysctl.d/60-inotify.conf "
-                                "&& sudo sysctl --system")
+                        command=raise_both)
             level = max(level, step)
     section.rows.append(Row(level, "file watches", "; ".join(parts), key="watches.instances"))
     out["summary"] = "; ".join(parts)

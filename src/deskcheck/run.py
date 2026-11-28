@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 # collecting the objects while the processes still run; nothing ever waits for them.
 ABANDONED: list[subprocess.Popen] = []
 _LIVE: set[subprocess.Popen] = set()
+# Mount points where a system call may hang; the folders of the PATH below them are skipped.
+UNSAFE_PREFIXES: list[str] = []
 
 OUTPUT_LIMIT = 8 << 20
 GRACE = 0.2
@@ -88,6 +90,8 @@ def find_program(name: str, env: Mapping[str, str] | None = None) -> str | None:
     if "/" in name:
         return name if os.access(name, os.X_OK) else None
     for folder in search_path(env):
+        if any(folder == p or folder.startswith(p.rstrip("/") + "/") for p in UNSAFE_PREFIXES):
+            continue
         candidate = os.path.join(folder, name)
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate

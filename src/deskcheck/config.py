@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import math
 import os
 import re
 import tomllib
@@ -103,7 +104,7 @@ SCHEMA: dict[str, dict[str, Opt]] = {
     },
     "scan": {
         "enabled": Opt("bool", True, "survey the folders for the largest and fastest-growing ones"),
-        "roots": Opt("strlist", [], "folders to survey (empty: the home folder and other local data disks)"),
+        "roots": Opt("paths", [], "folders to survey (empty: the home folder and other local data disks)"),
         "depth": Opt("int", 4, "how deep below each root sizes are recorded", 1, 12),
         "max_age_hours": Opt("float", 12, "age after which the survey is refreshed", 0.1, 720),
         "timeout": Opt("float", 600, "seconds the survey may take", 10, 7200),
@@ -112,7 +113,7 @@ SCHEMA: dict[str, dict[str, Opt]] = {
         "bigfile_mib": Opt("float", 1024, "size from which a file untouched for long is listed", 1),
         "stale_days": Opt("float", 180, "days without change after which a big file is listed", 1),
         "background": Opt("bool", True, "refresh a stale survey in the background after a report"),
-        "skip": Opt("strlist", [], "folders the survey never enters"),
+        "skip": Opt("paths", [], "folders the survey never enters"),
     },
     "system": {
         "memory_notice_pct": _pct(85, "memory in use that gives a notice"),
@@ -187,11 +188,15 @@ def _check(where: str, opt: Opt, value: Any) -> Any:
     if kind in ("int", "float"):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ConfigError(f"{where}: expected a number, got {value!r}")
-        if kind == "int" and not float(value).is_integer():
+        try:
+            number = float(value)
+        except OverflowError:
+            raise ConfigError(f"{where}: the number {value} is too large")
+        if not math.isfinite(number):
+            raise ConfigError(f"{where}: expected a finite number, got {value!r}")
+        if kind == "int" and not number.is_integer():
             raise ConfigError(f"{where}: expected a whole number, got {value!r}")
-        value = int(value) if kind == "int" else float(value)
-        if value != value:
-            raise ConfigError(f"{where}: expected a number, got {value!r}")
+        value = int(value) if kind == "int" else number
         if opt.lo is not None and value < opt.lo:
             raise ConfigError(f"{where}: expected at least {opt.lo:g}, got {value:g}")
         if opt.hi is not None and value > opt.hi:
@@ -207,13 +212,19 @@ def _check(where: str, opt: Opt, value: Any) -> Any:
         return value
     if kind == "level":
         try:
-            Level.parse(value)
+            level = Level.parse(value)
         except ValueError:
+            level = Level.OK
+        if level == Level.OK:
             raise ConfigError(f"{where}: expected notice, warning or critical, got {value!r}")
         return str(value).lower()
-    if kind in ("strlist", "argv"):
+    if kind in ("strlist", "argv", "paths"):
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise ConfigError(f"{where}: expected a list of texts, got {value!r}")
+        if kind == "paths":
+            for item in value:
+                if not (item.startswith("/") or item.startswith("~")):
+                    raise ConfigError(f"{where}: {item!r} must be a full path, starting with / or ~")
         if kind == "argv" and value and not value[0].strip():
             raise ConfigError(f"{where}: the first word must name a program")
         return list(value)
@@ -242,7 +253,7 @@ def defaults() -> dict[str, Any]:
     return out
 
 
-def _merge_sections(target: dict[str, Any], given: Mapping[str, Any], where: str) -> None:
+def _merge_sections(target: dict[str, Any], given: Mapping[str, Any], where: str, append: bool = False) -> None:
     for name, value in given.items():
         place = f"{where}{name}"
         if name in SCHEMA:
@@ -266,7 +277,7 @@ def _merge_sections(target: dict[str, Any], given: Mapping[str, Any], where: str
                     if not checked.get(key):
                         raise ConfigError(f"{place}[{number}].{key}: required")
                 entries.append(checked)
-            target[name] = entries
+            target[name] = (target[name] + entries) if append else entries
         else:
             raise ConfigError(f"{place}: unknown section")
 
@@ -304,7 +315,7 @@ def _env_value(text: str) -> Any:
     """An environment value read as a TOML value, or as plain text when it is not one."""
     try:
         return tomllib.loads(f"v = {text}")["v"]
-    except tomllib.TOMLDecodeError:
+    except (tomllib.TOMLDecodeError, ValueError, OverflowError):
         return text
 
 
@@ -352,6 +363,10 @@ def load(env: Mapping[str, str], home: str, machine_label: str | None,
             raise ConfigError(f"{path}: no such settings file")
     except tomllib.TOMLDecodeError as err:
         raise ConfigError(f"{path}: not valid TOML: {err}")
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path}: not valid TOML: the file is not UTF-8 text")
+    except (ValueError, OverflowError) as err:
+        raise ConfigError(f"{path}: not valid TOML: {err}")
     except OSError as err:
         raise ConfigError(f"{path}: {err.strerror}")
     machines = data.pop("machine", {})
@@ -370,7 +385,7 @@ def load(env: Mapping[str, str], home: str, machine_label: str | None,
         if not isinstance(given_name, str):
             raise ConfigError(f"machine.{label}.name: expected text")
         if label == machine_label:
-            _merge_sections(values, table, f"machine.{label}.")
+            _merge_sections(values, table, f"machine.{label}.", append=True)
             name = given_name
         else:
             _merge_sections(defaults(), table, f"machine.{label}.")

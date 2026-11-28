@@ -13,7 +13,7 @@ from conftest import mount_line, ok
 from test_checks import StubProber, add_process, context, vfs
 
 from deskcheck.checks import cloud, dropbox, indexer, pcloud
-from deskcheck.model import Level
+from deskcheck.model import Level, apply_acks
 
 # pCloud ---------------------------------------------------------------------------------------------
 
@@ -226,3 +226,5 @@ def test_the_indexer_reading_a_cloud_drive_is_a_notice_with_the_remedy_and_can_b
     finding = next(f for f in section.findings if f.key == "indexer.cloud:~/pCloudDrive")
     assert finding.level == Level.NOTICE and "2 file watches" in finding.message
     assert finding.command.endswith("\"['po', 'CVS', 'pCloudDrive']\"")
+    apply_acks(section.findings, ctx.cfg.acks, ctx.now)
+    assert finding.acknowledged and finding.reason == "left as it is"

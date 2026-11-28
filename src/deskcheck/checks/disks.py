@@ -9,7 +9,7 @@ import fnmatch
 import os
 
 from deskcheck import fmt
-from deskcheck.history import fill_level, fit
+from deskcheck.history import fit
 from deskcheck.model import Level, Row, Section, SummaryLine
 from deskcheck.mounts import Mount, dedupe
 
@@ -35,7 +35,39 @@ def _uuids(host) -> dict[str, str]:
     return out
 
 
+def _pool(name: str, members: list[Mount]) -> Mount:
+    """A stand-in mount for a ZFS pool, holding its mounted datasets."""
+    first = min(members, key=lambda m: len(m.point))
+    pool = Mount(mount_id=first.mount_id, parent_id=first.parent_id, major=first.major, minor=first.minor,
+                 root=first.root, point=first.point, options=first.options, fstype="zpool", source=name,
+                 super_options=[], klass="local")
+    pool.points = [m.point for m in members]
+    pool.members = members  # type: ignore[attr-defined]
+    return pool
+
+
+def _pool_statvfs(ctx, pool: Mount) -> tuple[dict | None, str]:
+    """The pool's use: the sum of what its mounted datasets hold, plus the free space they share."""
+    used = 0
+    free = None
+    files = ffree = 0
+    for member in pool.members:  # type: ignore[attr-defined]
+        answer, status = ctx.statvfs(member)
+        if status != "ok":
+            return answer, status
+        frsize = int(answer.get("frsize") or 0)
+        used += (int(answer.get("blocks") or 0) - int(answer.get("bfree") or 0)) * frsize
+        free = max(free or 0, int(answer.get("bavail") or 0) * frsize)
+        files += int(answer.get("files") or 0)
+        ffree += int(answer.get("ffree") or 0)
+    free = free or 0
+    return ({"frsize": 1, "blocks": used + free, "bfree": free, "bavail": free, "files": files, "ffree": ffree,
+             "flag": 0}, "ok")
+
+
 def history_key(host, mount: Mount, uuids: dict[str, str]) -> str:
+    if mount.fstype == "zpool":
+        return f"disk:zpool:{mount.source}"
     if mount.source.startswith("/dev/"):
         try:
             device = os.path.basename(os.path.realpath(host.path(mount.source)))
@@ -64,6 +96,7 @@ def silence_finding(section: Section, ctx, mount: Mount, status: str, key: str, 
                     critical: bool) -> None:
     """What to say about a mount that did not answer its probe."""
     level = Level.CRITICAL if critical else Level.WARNING
+    dead = Level.CRITICAL if mount.klass != "removable" else Level.WARNING
     if status == "stuck":
         job, _index = ctx.jobs[mount.point]
         since = fmt.when(job.stuck_since, ctx.now) if job.stuck_since else "an earlier run"
@@ -76,10 +109,10 @@ def silence_finding(section: Section, ctx, mount: Mount, status: str, key: str, 
                     hint="The program serving this mount may hang or the network may be down.")
     elif status == f"errno:{ENOTCONN}":
         tool = "fusermount3" if ctx.host.program("fusermount3") else "fusermount"
-        section.add(key, Level.CRITICAL, f"{display} is a dead mount: the program that served it has "
+        section.add(key, dead, f"{display} is a dead mount: the program that served it has "
                     "stopped, and every access to it fails.",
                     hint="Unmount it, then start its program again.",
-                    command=f"{tool} -uz {display}")
+                    command=f"{tool} -uz {fmt.shell_path(mount.point, ctx.host.home)}")
     elif status.startswith("errno:"):
         number = int(status.split(":", 1)[1])
         section.add(key, level, f"{display} answered with an error ({os.strerror(number)}).")
@@ -95,12 +128,21 @@ def check(ctx) -> Section:
     entries = []
     rows_by_key: dict[str, Row] = {}
     measured: list[dict] = []
-    for mount in dedupe(ctx.mounts.of_class("local", "removable", "memory")):
+    candidates = dedupe(ctx.mounts.of_class("local", "removable", "memory"))
+    pools: dict[str, list[Mount]] = {}
+    for mount in candidates:
+        if mount.fstype == "zfs":
+            pools.setdefault(mount.source.split("/", 1)[0], []).append(mount)
+    candidates = [m for m in candidates if m.fstype != "zfs"]
+    candidates += [_pool(name, members) for name, members in pools.items()]
+    for mount in candidates:
         display = ctx.display(mount.point)
         if any(fnmatch.fnmatchcase(mount.path, pattern) or fnmatch.fnmatchcase(display, pattern)
                for pattern in ignore):
             continue
-        answer, status = ctx.statvfs(mount)
+        answer, status = _pool_statvfs(ctx, mount) if mount.fstype == "zpool" else ctx.statvfs(mount)
+        if mount.fstype == "zpool":
+            display = f"pool {mount.source}"
         if status != "ok":
             silence_finding(section, ctx, mount, status, f"disks.answer:{display}", display,
                             critical=mount.klass == "local")
@@ -117,10 +159,13 @@ def check(ctx) -> Section:
         key = f"disks.usage:{display}"
         if not info["readonly"] and m["size"] > 0:
             level = ctx.graded(key, m["pct"], cfg["notice_pct"], cfg["warning_pct"], cfg["critical_pct"], margin=2)
-            if m["size"] >= 10 * cfg["critical_free_gib"] * GIB and m["avail"] < cfg["critical_free_gib"] * GIB:
-                level = Level.CRITICAL
-            elif m["size"] >= 10 * cfg["warning_free_gib"] * GIB and m["avail"] < cfg["warning_free_gib"] * GIB:
-                level = max(level, Level.WARNING)
+            free_gib = m["avail"] / GIB
+            if m["size"] >= 10 * cfg["critical_free_gib"] * GIB:
+                floor = ctx.graded_low(key, free_gib, None, None, cfg["critical_free_gib"], margin=0.25)
+                level = max(level, floor)
+            if m["size"] >= 10 * cfg["warning_free_gib"] * GIB:
+                floor = ctx.graded_low(key, free_gib, None, cfg["warning_free_gib"], None, margin=0.5)
+                level = max(level, floor)
             if mount.klass == "removable":
                 level = min(level, Level.NOTICE)
         text = (f"{fmt.size(m['used'])} of {fmt.size(m['size'])} used ({fmt.pct(m['pct'])}), "
@@ -159,8 +204,8 @@ def check(ctx) -> Section:
         info["trend"] = trend_json(trend)
         row.more.append(trend_text(trend, cfg))
         if trend.state == "growing" and trend.days_to_full is not None:
-            level = fill_level(trend.days_to_full, cfg["fill_notice_days"], cfg["fill_warning_days"],
-                               cfg["fill_critical_days"])
+            level = ctx.graded_low(f"disks.fill:{display}", trend.days_to_full, cfg["fill_notice_days"],
+                                   cfg["fill_warning_days"], cfg["fill_critical_days"], margin=2)
             info["trend"]["level"] = level.lower
             if level > Level.OK:
                 section.add(f"disks.fill:{display}", level,
@@ -191,7 +236,7 @@ def check(ctx) -> Section:
             other.append({"mount": display, "fstype": mount.fstype, "class": mount.klass, "answered": True,
                           "size": m["size"], "used": m["used"], "available": m["avail"]})
         else:
-            silence_finding(section, ctx, mount, status, f"disks.answer:{display}", display, critical=True)
+            silence_finding(section, ctx, mount, status, f"disks.answer:{display}", display, critical=False)
             section.rows.append(Row(section.findings[-1].level, f"{display} ({mount.klass})",
                                     section.findings[-1].message))
             other.append({"mount": display, "fstype": mount.fstype, "class": mount.klass, "answered": False})

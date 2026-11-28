@@ -51,6 +51,8 @@ def read_sensors(host) -> list[dict]:
     for name in names:
         folder = os.path.join(base, name)
         chip = (host.read_text("sys", "class", "hwmon", name, "name", default="") or name).strip()
+        if chip == "drivetemp":
+            continue  # reading it may wake a sleeping disk; the drive check judges the drives
         try:
             files = os.listdir(folder)
         except OSError:
@@ -96,16 +98,16 @@ def sensors(ctx) -> Section:
         key = f"sensors.temperature:{reading['chip']}/{reading['label']}"
         value = reading["celsius"]
         crit = reading.get("crit")
-        if crit is not None:
-            if value >= crit:
-                level = Level.CRITICAL
-            elif value >= crit - cfg["margin_c"]:
-                level = Level.WARNING
-            else:
-                level = Level.OK
+        margin = cfg["margin_c"]
+        if crit is not None and group == "processor":
+            # A processor at its limit slows itself down to stay there: worth knowing, not an emergency.
+            level = ctx.graded(key, value, crit - margin, crit, None, margin=2)
+            limit_text = f"its limit is {crit:.0f} °C, where it slows itself down"
+        elif crit is not None:
+            level = ctx.graded(key, value, None, crit - margin, crit, margin=2)
             limit_text = f"its critical limit is {crit:.0f} °C"
         else:
-            level = Level.WARNING if value >= cfg["fallback_warning_c"] else Level.OK
+            level = ctx.graded(key, value, None, cfg["fallback_warning_c"], None, margin=2)
             limit_text = f"deskcheck warns from {cfg['fallback_warning_c']:.0f} °C for a sensor without limits"
         if level > Level.OK:
             section.add(key, level, f"The {group} sensor {reading['chip']}/{reading['label']} reads "

@@ -19,7 +19,7 @@ from deskcheck import run as runmod
 from deskcheck.checks import PREVIOUS, Context, all_checks, guarded, prefetch_all, probe_mounts
 from deskcheck.history import History
 from deskcheck.host import Host
-from deskcheck.model import EXIT_USAGE, Level, Report, apply_acks
+from deskcheck.model import EXIT_USAGE, Level, Report, apply_acks, section_of
 from deskcheck.mounts import MountTable
 from deskcheck.probe import Prober
 from deskcheck.procs import ProcTable
@@ -97,6 +97,7 @@ def make_state(cfg: config.Config, host: Host) -> State:
 def build_context(host: Host, cfg: config.Config, state: State, debug: bool = False) -> Context:
     now = host.now()
     mounts = MountTable.read(host)
+    runmod.UNSAFE_PREFIXES[:] = mounts.unsafe_points()
     procs = ProcTable.read(host, mounts)
     history = History(state, cfg["disks"]["history_days"])
     previous = state.read_json(PREVIOUS, {})
@@ -150,7 +151,7 @@ def remember(report: Report, ctx: Context, sections: list[str] | None) -> None:
     if sections:
         # A partial run keeps what the other sections found last time.
         for key, entry in ctx.previous.items():
-            if key.split(".", 1)[0] not in sections and key not in findings:
+            if section_of(key) not in sections and key not in findings:
                 findings[key] = entry
     ctx.state.write_json(PREVIOUS, {"generated": ctx.now, "findings": findings})
 
@@ -179,11 +180,20 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             pass
         return 0
+    except Exception as err:  # an unexpected fault must not read as a warning (exit 1)
+        runmod.kill_all()
+        message = f"internal error: {type(err).__name__}: {err}"
+        if "--debug" in (argv if argv is not None else sys.argv[1:]):
+            import traceback
+            traceback.print_exc()
+        wants_json = any(a in ("--json", "-j") for a in (argv if argv is not None else sys.argv[1:]))
+        return usage(message + " (run with --debug for the details)", wants_json)
 
 
 def _main(argv: list[str] | None) -> int:
     parser = build_parser()
-    wants_json = "--json" in (argv if argv is not None else sys.argv[1:]) or "-j" in (argv or sys.argv[1:])
+    given = argv if argv is not None else sys.argv[1:]
+    wants_json = "--json" in given or "-j" in given
     try:
         args = parser.parse_args(argv)
         sections = parse_sections(args.section)

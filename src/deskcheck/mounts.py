@@ -139,24 +139,45 @@ def parse(data: bytes) -> list[Mount]:
     return mounts
 
 
-def _is_removable(host, mount: Mount) -> bool:
-    """A disk is removable when the kernel says so or when it hangs off a USB bus."""
-    link = host.path("sys", "dev", "block", mount.device)
+def _block_removable(host, name: str, depth: int = 0) -> bool:
+    """Whether a block device (sda1, nvme0n1p2, dm-0) lies on a removable disk or a USB bus;
+    a device mapper (LUKS, LVM) is followed to the devices below it."""
+    if depth > 8 or not name:
+        return False
     try:
-        target = os.readlink(link)
+        target = os.readlink(host.path("sys", "class", "block", name))
     except OSError:
         return False
     if "/usb" in target:
         return True
     parts = target.rstrip("/").split("/")
     # A partition's folder sits inside its disk's folder; the disk carries the flag.
-    for depth in (1, 2):
-        if len(parts) > depth:
-            disk = parts[-depth]
-            flag = host.read_text("sys", "block", disk, "removable", default="")
-            if flag and flag.strip() == "1":
-                return True
-    return False
+    for disk in parts[-2:]:
+        flag = host.read_text("sys", "block", disk, "removable", default="")
+        if flag and flag.strip() == "1":
+            return True
+    try:
+        slaves = os.listdir(host.path("sys", "class", "block", name, "slaves"))
+    except OSError:
+        slaves = []
+    return any(_block_removable(host, slave, depth + 1) for slave in slaves)
+
+
+def _is_removable(host, mount: Mount) -> bool:
+    """A disk is removable when the kernel says so or when it hangs off a USB bus. The device
+    is found from the source of the mount (btrfs gives a device number of its own) and, failing
+    that, from the device number."""
+    names = []
+    if mount.source.startswith("/dev/"):
+        try:
+            names.append(os.path.basename(os.path.realpath(host.path(mount.source))))
+        except OSError:
+            pass
+    try:
+        names.append(os.path.basename(os.readlink(host.path("sys", "dev", "block", mount.device))))
+    except OSError:
+        pass
+    return any(_block_removable(host, name) for name in names)
 
 
 def classify(mount: Mount, home: str = "", host=None) -> None:
@@ -260,6 +281,8 @@ class MountTable:
     def is_safe(self, path: str | bytes) -> bool:
         """Whether deskcheck may touch a path itself: it lies on a local disk, in memory, or
         on the mount of the home folder (if that one hung, nothing on the desktop would run)."""
+        if not self.mounts:
+            return False
         mount = self.locate(path)
         if mount is None:
             return True
@@ -292,6 +315,18 @@ class MountTable:
             parts = [p for p in target.split("/") if p] + parts
             resolved = "/"
         return resolved, self.is_safe(resolved)
+
+    def touchable(self, path: str) -> str | None:
+        """The path with its links resolved, when deskcheck may touch it itself; None when the
+        path, or anything a listing of it would meet, lies on a mount that may hang."""
+        resolved, safe = self.safe_resolve(path)
+        if not safe or self.danger_points(resolved):
+            return None
+        return resolved
+
+    def unsafe_points(self) -> list[str]:
+        """The mount points where a system call may hang."""
+        return [m.path for m in self.visible() if m.may_hang or m.klass in ("network", "cloud", "fuse")]
 
     def danger_points(self, under: str) -> list[bytes]:
         """Mount points below a folder that a walk must not enter (anything but local disks)."""

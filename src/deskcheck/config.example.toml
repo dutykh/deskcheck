@@ -141,7 +141,8 @@
 # level = "notice"
 # until = 2027-06-30
 
-# Settings for one machine only, under its label (deskcheck --doctor prints it):
+# Settings for one machine only, under its label (deskcheck --doctor prints it). Its single settings
+# replace those above; its lists ([[machine."LABEL".backup]], cloud, keep, ack) are added to theirs:
 # [machine."0123456789abcdef"]
 # name = "office"
 # [machine."0123456789abcdef".disks]

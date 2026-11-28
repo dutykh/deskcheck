@@ -59,6 +59,24 @@ def newest_local(pattern: str) -> tuple[float | None, str | None, int]:
     return (best[0], best[1], len(names)) if best else (None, None, len(names))
 
 
+def local_place(ctx, path: str) -> str | None:
+    """The path to look at in this process, or None when the look must go to a child process:
+    the path, with its links resolved, lies on a mount that may hang, a listing of it would meet
+    such a mount point, or a pattern could match one."""
+    if any(c in path for c in "*?["):
+        static = []
+        for part in path.split("/"):
+            if any(c in part for c in "*?["):
+                break
+            static.append(part)
+        prefix = "/".join(static) or "/"
+        resolved = ctx.mounts.touchable(prefix)
+        if resolved is None:
+            return None
+        return resolved + path[len(prefix):]
+    return ctx.mounts.touchable(path)
+
+
 def check(ctx) -> Section:
     section = Section("backups", "Backups")
     items = ctx.cfg["backup"]
@@ -75,18 +93,20 @@ def check(ctx) -> Section:
         moment, where = None, None
         how = ""
         if item["path"]:
-            path = os.path.expanduser(item["path"])
-            resolved, safe = ctx.mounts.safe_resolve(os.path.dirname(path) or "/")
-            if safe:
-                moment, where, _count = newest_local(os.path.join(resolved, os.path.basename(path)))
+            path = os.path.normpath(os.path.expanduser(item["path"]))
+            local = local_place(ctx, path)
+            if local is not None:
+                moment, where, _count = newest_local(local)
                 how = "newest file"
             else:
-                job = Job(tag=f"backup {name}", op="newest", paths=[os.fsencode(path)])
-                Prober(None, timeout=ctx.cfg["general"]["probe_timeout"]).run([job])
+                # The trace lies on a mount that may hang, or a pattern could meet one: a child looks.
+                job = Job(tag=f"backup:{name}", op="newest", paths=[os.fsencode(path)])
+                Prober(ctx.state if ctx.state.writable else None, timeout=ctx.cfg["general"]["probe_timeout"],
+                       proc_root=ctx.host.path("proc")).run([job])
                 answer = job.answer(0) or {}
                 moment, where = answer.get("mtime"), answer.get("path")
                 how = "newest file"
-                if job.answer(0) is None:
+                if job.stuck_since is not None or job.answer(0) is None:
                     how = "no answer from its mount"
         else:
             result = ctx.run(item["command"], timeout=ctx.cfg["general"]["command_timeout"])

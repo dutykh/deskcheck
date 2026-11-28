@@ -52,7 +52,8 @@ def test_a_local_disk_served_through_fuse_may_hang_and_is_never_touched_directly
     by = _by_point(_table())
     assert by[b"/mnt/ntfs"].klass == "local" and by[b"/mnt/ntfs"].may_hang
     assert not by[b"/"].may_hang
-    assert by[b"/proc/sys/fs/binfmt_misc"].fstype in ("autofs", "binfmt_misc")
+    autofs = next(m for m in _table().mounts if m.fstype == "autofs")
+    assert autofs.may_hang  # touching an automount point may mount a share
 
 
 def test_btrfs_subvolumes_of_one_device_count_once_under_the_shortest_point():
@@ -60,8 +61,8 @@ def test_btrfs_subvolumes_of_one_device_count_once_under_the_shortest_point():
     local = mounts.dedupe(table.of_class("local"))
     btrfs = [m for m in local if m.fstype == "btrfs"]
     assert len(btrfs) == 1
-    assert btrfs[0].point == b"/home/btr"
-    assert set(btrfs[0].points) == {b"/home/btr", b"/srv/data"}
+    assert btrfs[0].point == b"/data"  # the later, shorter point replaces the first one
+    assert set(btrfs[0].points) == {b"/home/btr", b"/data"}
 
 
 def test_paths_are_located_from_their_text_and_cloud_paths_are_unsafe():

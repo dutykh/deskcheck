@@ -127,13 +127,19 @@ def iso(epoch: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", moment) + offset[:3] + ":" + offset[3:]
 
 
-def safe(text: str | bytes) -> str:
+def text(value: str | bytes) -> str:
+    """Valid text: undecodable bytes (kept by Python as lone surrogates) become replacement marks."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    try:
+        return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "replace").decode("utf-8", "replace")
+
+
+def safe(value: str | bytes) -> str:
     """Text fit for a terminal: undecodable bytes and control characters replaced."""
-    if isinstance(text, bytes):
-        text = text.decode("utf-8", "replace")
-    else:
-        text = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
-    return "".join(ch if ch.isprintable() else "?" for ch in text)
+    return "".join(ch if ch.isprintable() else "?" for ch in text(value))
 
 
 def home_path(path: str | bytes, home: str | bytes) -> str:
@@ -146,6 +152,18 @@ def home_path(path: str | bytes, home: str | bytes) -> str:
     if home and (path == home or path.startswith(home + "/")):
         path = "~" + path[len(home):]
     return safe(path)
+
+
+def shell_path(path: str | bytes, home: str | bytes) -> str:
+    """A path written for a shell: quoted where needed, with the home folder as ~ outside the quotes."""
+    import shlex
+
+    shown = home_path(path, home) if not isinstance(path, bytes) else home_path(os.fsdecode(path), home)
+    if shown == "~":
+        return "~"
+    if shown.startswith("~/"):
+        return "~/" + shlex.quote(shown[2:])
+    return shlex.quote(shown)
 
 
 def join_words(items: list[str], last: str = "and") -> str:

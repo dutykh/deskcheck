@@ -34,8 +34,9 @@ def check(ctx) -> Section:
     kept = [path for path, _note in _kept(ctx)]
     survey = ctx.shared.get("scan")
     known = (survey or {}).get("savings") or {}
-    items = [i for i in savings.safe_items(ctx.host) + savings.review_items(ctx.host)
-             if os.path.normpath(i.path or "") not in kept]
+    where = ctx.mounts.touchable
+    items = [i for i in savings.safe_items(ctx.host, where) + savings.review_items(ctx.host, where)
+             if not savings.under(i.path, kept)]
     for item in items:
         entry = known.get(item.id)
         if entry and entry.get("bytes") is not None:
@@ -66,7 +67,8 @@ def check(ctx) -> Section:
         if size is not None:
             section.rows.append(Row(None, fmt.size(size * 1024), ctx.display(path) + (f": {note}" if note else ""),
                                     tag="kept"))
-    downloads = savings.old_downloads(ctx.host.home, cfg["downloads_days"], cfg["downloads_min_mib"], ctx.now)
+    downloads = savings.old_downloads(ctx.host.home, cfg["downloads_days"], cfg["downloads_min_mib"], ctx.now,
+                                      where=where)
     if downloads:
         total = sum(d["size"] for d in downloads)
         section.rows.append(Row(None, fmt.size(total), f"large downloads older than {cfg['downloads_days']:g} days",
@@ -123,7 +125,7 @@ def folders(ctx) -> Section:
                          + (f"; {fmt.duration(age * 3600)} old" if age and age >= 1 else ""))
     largest = []
     for path, size in chosen:
-        note = kept.get(path)
+        note = next((n or "kept on purpose" for k, n in kept.items() if savings.under(path, [k])), None)
         text = ctx.display(path) + (f"  (kept: {note})" if note else "")
         section.rows.append(Row(None, fmt.size(size), text, tag="largest"))
         largest.append({"path": ctx.display(path), "bytes": size, "kept": note})

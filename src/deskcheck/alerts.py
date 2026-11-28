@@ -19,7 +19,7 @@ from __future__ import annotations
 import sys
 
 from deskcheck import fmt
-from deskcheck.model import Level, Report
+from deskcheck.model import Level, Report, section_of
 
 MEMORY = "alerts.json"
 LOCK = "alerts.lock"
@@ -67,7 +67,8 @@ def compose(report: Report, kind: str, new: list[str]) -> tuple[str, str, Level]
         for finding in counted[:8]:
             lines.append(f"- {finding.level.word}: {finding.message}")
         return subject, "\n".join(lines), Level.OK
-    first = findings[new[0]] if new else (counted[0] if counted else None)
+    worst_new = sorted((findings[k] for k in new if k in findings), key=lambda f: -f.level)
+    first = worst_new[0] if worst_new else (counted[0] if counted else None)
     prefix = "" if kind == "alert" else "still "
     subject = f"deskcheck: {prefix}{level.word}" + (f", {first.message}" if first else "")
     if len(subject) > 160:
@@ -133,22 +134,33 @@ def notify(report: Report, cfg, state, host) -> bool:
             return False
         memory = state.read_json(MEMORY, {})
         memory = memory if isinstance(memory, dict) else {}
+        if not state.write_json(MEMORY, memory):
+            sys.stderr.write("deskcheck: --notify: the memory of alerts cannot be written (is the disk full?), "
+                             "so nothing is sent; it would repeat at every run\n")
+            return False
+        ran = {section.id for section in report.sections} | {section_of(f.key) for f in report.findings}
+        told_all = {k: int(v) for k, v in (memory.get("told") or {}).items()}
+        # Problems of sections that did not run this time stay as they were remembered.
+        elsewhere = {k: v for k, v in told_all.items() if section_of(k) not in ran}
         problems = current(report, Level.parse(cfg["notify"]["min_level"]))
-        kind, new = decide(report.generated, problems, memory, cfg["notify"]["repeat_hours"],
+        judged = dict(memory, told={k: v for k, v in told_all.items() if section_of(k) in ran})
+        kind, new = decide(report.generated, problems, judged, cfg["notify"]["repeat_hours"],
                            cfg["notify"]["recovery"])
+        if kind == "all-clear" and elsewhere:
+            kind = None
         if kind is None:
-            told = {k: int(v) for k, v in (memory.get("told") or {}).items()}
-            kept = {k: told[k] for k in problems if k in told}
+            told = judged["told"]
             # A problem that went away is forgotten, so that it counts as new if it comes back;
             # a level that fell is remembered at its new value.
-            kept = {k: min(v, problems[k]) for k, v in kept.items()}
+            kept = {k: min(v, problems[k]) for k, v in told.items() if k in problems}
             if kept != told:
-                memory["told"] = kept
+                memory["told"] = {**elsewhere, **kept}
                 state.write_json(MEMORY, memory)
             return False
         if not send(host, cfg, report, kind, new):
             return False
-        memory = {"sent": report.generated, "told": problems, "alerted": bool(problems), "kind": kind}
+        everything = {**elsewhere, **problems}
+        memory = {"sent": report.generated, "told": everything, "alerted": bool(everything), "kind": kind}
         state.write_json(MEMORY, memory)
         return True
 

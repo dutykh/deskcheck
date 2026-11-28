@@ -48,15 +48,19 @@ def default_roots(host, mounts: MountTable) -> list[str]:
 def split_roots(root: str, danger: list[bytes], skip: list[str], depth: int) -> tuple[list[tuple[str, int]], list[str]]:
     """The folders handed to du with their depth, and the plain files found while splitting.
 
-    A folder that contains no dangerous mount point below it goes to du whole; one that does is
-    listed (a listing reads no mount point) and its entries are handled one by one.
+    A folder with no dangerous mount point and no skipped folder anywhere below it goes to du
+    whole; one that has such a point is listed (a listing reads no mount point) and its entries
+    are handled one by one, however deep the point lies. The depth handed to du never goes
+    below zero (its total alone).
     """
-    root_b = os.fsencode(root).rstrip(b"/")
-    inside = [p for p in danger if p.startswith(root_b + b"/")]
-    if any(fnmatch.fnmatchcase(root, pattern) for pattern in skip) or os.fsencode(root) in danger:
+    root = os.path.normpath(root)
+    root_b = os.fsencode(root)
+    if root_b in danger or any(root == s or fnmatch.fnmatchcase(root, s) for s in skip):
         return [], []
-    if not inside or depth <= 0:
-        return [(root, depth)], []
+    blocked = list(danger) + [os.fsencode(os.path.normpath(s)) for s in skip]
+    inside = [p for p in blocked if p.startswith(root_b.rstrip(b"/") + b"/")]
+    if not inside:
+        return [(root, max(0, depth))], []
     folders: list[tuple[str, int]] = []
     files: list[str] = []
     try:
@@ -66,7 +70,7 @@ def split_roots(root: str, danger: list[bytes], skip: list[str], depth: int) -> 
         return [], []
     for entry in listed:
         path = entry.path
-        if os.fsencode(path) in danger:
+        if os.fsencode(path) in blocked:
             continue
         try:
             is_dir = entry.is_dir(follow_symlinks=False)
@@ -157,11 +161,11 @@ def survey(host, cfg, mounts: MountTable, now: float) -> dict:
     }
     keep = [os.path.normpath(os.path.expanduser(k["path"])) for k in cfg["keep"]]
     result["bigfiles"] = big_files(walked, scfg, now, leave_out=keep + skip + [os.path.join(host.home, ".cache")])
-    items = [i for i in savings.safe_items(host) + savings.review_items(host)
-             if os.path.normpath(i.path or "") not in keep]
+    items = [i for i in savings.safe_items(host, mounts.touchable) + savings.review_items(host, mounts.touchable)
+             if not savings.under(i.path, keep)]
     savings.measure(items, budget=120)
     result["savings"] = {i.id: {"bytes": i.size, "complete": i.complete} for i in items}
-    result.update(sync_folders(host, cfg))
+    result.update(sync_folders(host, cfg, mounts))
     return result
 
 
@@ -212,8 +216,10 @@ def big_files(folders: list[str], scfg, now: float, leave_out: list[str], limit:
     return found[:limit]
 
 
-def sync_folders(host, cfg) -> dict:
-    """The size of each synchronised folder on this disk, and its conflicted copies."""
+def sync_folders(host, cfg, mounts: MountTable) -> dict:
+    """The size of each synchronised folder on this disk, and its conflicted copies. A folder
+    that lies on a mount that may hang, or links to one, is left alone; the walk stays on the
+    folder's own filesystem and never meets a mount point."""
     from deskcheck.checks import dropbox
     from deskcheck.checks.cloud import PRESETS
 
@@ -227,25 +233,35 @@ def sync_folders(host, cfg) -> dict:
             folders[os.path.normpath(os.path.expanduser(entry["folder"]))] = (entry.get("name") or kind, patterns)
     sizes, conflicts = {}, {}
     for path, (name, patterns) in folders.items():
-        if not os.path.isdir(path):
+        resolved = mounts.touchable(path)
+        if resolved is None or not os.path.isdir(resolved):
             continue
+        try:
+            device = os.lstat(resolved).st_dev
+        except OSError:
+            continue
+        danger = set(mounts.danger_points(resolved))
         total, count, examples = 0, 0, []
         stop = time.monotonic() + 60
-        stack = [(path, 0)]
+        stack = [(resolved, 0)]
         while stack and time.monotonic() < stop:
             current, depth = stack.pop()
             try:
                 with os.scandir(current) as entries:
                     for entry in entries:
+                        if os.fsencode(entry.path) in danger:
+                            continue
                         try:
                             st = entry.stat(follow_symlinks=False)
                         except OSError:
+                            continue
+                        if st.st_dev != device:
                             continue
                         total += st.st_blocks * 512
                         if patterns and any(fnmatch.fnmatchcase(entry.name, p) for p in patterns):
                             count += 1
                             if len(examples) < 3:
-                                examples.append(os.path.relpath(entry.path, path))
+                                examples.append(os.path.relpath(entry.path, resolved))
                         if entry.is_dir(follow_symlinks=False) and depth < 12:
                             stack.append((entry.path, depth + 1))
             except OSError:
@@ -304,7 +320,7 @@ def maybe_background(host, cfg, state, interactive: bool) -> bool:
         if not got:
             return False
     try:
-        subprocess.Popen([sys.executable, "-I", "-m", "deskcheck", "--scan-only", "--quiet"],
+        subprocess.Popen([sys.executable, "-P", "-m", "deskcheck", "--scan-only", "--quiet"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          cwd="/", start_new_session=True, close_fds=True, env=dict(host.env))
     except OSError:

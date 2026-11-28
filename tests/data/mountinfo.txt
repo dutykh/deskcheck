@@ -10,7 +10,7 @@
 5866 294 0:120 / /tmp/.mount_pCloudgBNdFK ro,nosuid,nodev,relatime shared:1967 - fuse.pCloud.AppImage pCloud.AppImage ro,user_id=1000,group_id=1000
 1812 44 0:80 / /home/user/pCloudDrive rw,nosuid,nodev,relatime shared:1456 - fuse pCloud.fs rw,user_id=1000,group_id=1000
 60 44 0:50 /@home /home/btr rw,relatime shared:5 - btrfs /dev/sda2 rw,space_cache=v2,subvolid=257,subvol=/@home
-61 44 0:51 /@data /srv/data rw,relatime - btrfs /dev/sda2 rw,space_cache=v2,subvolid=258,subvol=/@data
+61 44 0:51 /@data /data rw,relatime - btrfs /dev/sda2 rw,space_cache=v2,subvolid=258,subvol=/@data
 70 44 8:17 / /media/user/My\040Disk rw,nosuid,nodev,relatime - exfat /dev/sdb1 rw
 71 44 8:33 / /mnt/odd\011name\134x rw - ext4 /dev/sdc1 rw
 72 44 8:49 / /mnt/new\012line rw - ext4 /dev/sdd1 rw

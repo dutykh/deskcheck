@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 
+import pytest
 from conftest import ok
 
 from deskcheck import alerts, render, savings, scan
@@ -203,7 +204,7 @@ def test_colour_only_on_a_terminal_and_never_under_no_color():
 
 
 def deskcheck(*args, env=None, tmp_path=None):
-    environment = dict(os.environ)
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("DESKCHECK_")}
     environment.update({"PYTHONPATH": os.path.join(ROOT, "src"), "DESKCHECK_CONFIG": str(tmp_path / "none.toml"),
                         "XDG_STATE_HOME": str(tmp_path / "state")})
     environment.pop("NO_COLOR", None)
@@ -223,6 +224,7 @@ def test_the_command_answers_with_the_exit_codes_of_its_contract(tmp_path):
     assert unknown.returncode == 3
 
 
+@pytest.mark.realmachine
 def test_a_report_piped_has_no_colour_and_its_json_parses(tmp_path):
     brief = deskcheck("--brief", "--no-scan", tmp_path=tmp_path)
     assert brief.returncode in (0, 1, 2)
@@ -231,6 +233,7 @@ def test_a_report_piped_has_no_colour_and_its_json_parses(tmp_path):
     assert data["program"] == "deskcheck" and data["exit_code"] in (0, 1, 2)
 
 
+@pytest.mark.realmachine
 def test_a_threshold_set_to_zero_makes_the_report_critical(tmp_path):
     env = {"DESKCHECK_DISKS__NOTICE_PCT": "0", "DESKCHECK_DISKS__WARNING_PCT": "0",
            "DESKCHECK_DISKS__CRITICAL_PCT": "0"}

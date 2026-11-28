@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from deskcheck import fmt
@@ -114,8 +115,16 @@ def path_allowed(path: str, home: str) -> bool:
     return any(re.fullmatch(pattern, relative) for pattern in allowed)
 
 
-def _home(ctx_host) -> str:
-    return ctx_host.home
+def _anywhere(path: str) -> str | None:
+    return path
+
+
+def under(path: str | None, folders: list[str]) -> bool:
+    """Whether a path is one of the folders or lies inside one of them."""
+    if not path:
+        return False
+    path = os.path.normpath(path)
+    return any(path == f or path.startswith(f.rstrip("/") + "/") for f in folders)
 
 
 def julia_versions(home: str) -> set[str] | None:
@@ -139,23 +148,28 @@ def conda_roots(home: str) -> list[str]:
             if os.path.isdir(os.path.join(home, name, "pkgs"))]
 
 
-def safe_items(host) -> list[Item]:
-    """The items that can be freed without a password, found but not yet measured."""
+def safe_items(host, where: Callable[[str], str | None] = _anywhere) -> list[Item]:
+    """The items that can be freed without a password, found but not yet measured. ``where``
+    gives the path to use, or None for a path deskcheck must not touch (on a mount that may hang)."""
     home = host.home
     env = host.env
     items: list[Item] = []
 
     def add(ident, title, path, command, action, single=False, note=""):
+        if where(path) is None:
+            return
         if os.path.isdir(path) and not os.path.islink(path):
             items.append(Item(ident, title, "safe", path, None, command=command, action=action,
                               note=note, extra={"single_link": single}))
 
-    trash = os.path.join(env.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"), "Trash")
-    if os.path.isdir(trash):
-        items.append(Item("trash", "the Trash", "safe", trash, None, command="gio trash --empty", action="trash"))
+    trash = os.path.join(home, ".local", "share", "Trash")
+    if where(trash) is not None and os.path.isdir(trash) and not os.path.islink(trash):
+        items.append(Item("trash", "the Trash of the home folder", "safe", trash, None,
+                          command="rm -rf ~/.local/share/Trash/files/* ~/.local/share/Trash/info/*",
+                          action="trash"))
     add("thumbnails", "thumbnails of pictures", os.path.join(home, ".cache", "thumbnails"),
         "rm -rf ~/.cache/thumbnails/*", "rm-contents")
-    add("pip-cache", "pip cache", os.path.join(home, ".cache", "pip"), "pip cache purge", "rm-dir")
+    add("pip-cache", "pip cache", os.path.join(home, ".cache", "pip"), "rm -rf ~/.cache/pip", "rm-dir")
     uv_dir = env.get("UV_CACHE_DIR") or os.path.join(home, ".cache", "uv")
     add("uv-cache", "uv cache, files no environment shares", uv_dir, "uv cache clean", "uv-clean", single=True)
     for store in sorted(glob.glob(os.path.join(home, ".local", "share", "pnpm", "store", "v*"))):
@@ -253,7 +267,7 @@ def password_items(host, run, keep_mib: float) -> list[Item]:
     return items
 
 
-def review_items(host) -> list[Item]:
+def review_items(host, where: Callable[[str], str | None] = _anywhere) -> list[Item]:
     home = host.home
     items: list[Item] = []
     candidates = [
@@ -271,8 +285,9 @@ def review_items(host) -> list[Item]:
         "indexer-db": "the indexer rebuilds it; it shrinks when the indexer is told to leave folders out",
     }
     for ident, title, path in candidates:
-        if os.path.isdir(path) and not os.path.islink(path):
-            items.append(Item(ident, title, "review", path, None, command=f"du -sh {fmt.home_path(path, home)}",
+        if where(path) is not None and os.path.isdir(path) and not os.path.islink(path):
+            items.append(Item(ident, title, "review", path, None,
+                              command=f"du -sh {fmt.shell_path(path, home)}",
                               note=notes.get(ident, "close the browser before clearing it from its settings")))
     return items
 
@@ -289,8 +304,11 @@ def downloads_dir(home: str) -> str:
     return os.path.join(home, "Downloads")
 
 
-def old_downloads(home: str, days: float, min_mib: float, now: float, limit: int = 5) -> list[dict]:
-    folder = downloads_dir(home)
+def old_downloads(home: str, days: float, min_mib: float, now: float, limit: int = 5,
+                  where: Callable[[str], str | None] = _anywhere) -> list[dict]:
+    folder = where(downloads_dir(home))
+    if folder is None:
+        return []
     found = []
     try:
         with os.scandir(folder) as entries:
@@ -385,8 +403,6 @@ def do(item: Item, home: str, interactive: bool) -> bool:
     """Free one item through the fixed table of actions."""
     action = item.action
     if action == "trash":
-        if find_program("gio"):
-            return _call(["gio", "trash", "--empty"], interactive)
         return all(safe_remove(os.path.join(item.path, p), home, contents_only=True)
                    for p in ("files", "info", "expunged") if os.path.isdir(os.path.join(item.path, p)))
     if action == "rm-dir":
@@ -451,8 +467,12 @@ def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool) -
     def run(argv, timeout, **kwargs):
         return runmod.run(argv, timeout=timeout, env=host.env, **kwargs)
 
+    from deskcheck.mounts import MountTable
+
+    table = MountTable.read(host)
+    runmod.UNSAFE_PREFIXES[:] = table.unsafe_points()
     keep = [os.path.normpath(os.path.expanduser(k["path"])) for k in cfg["keep"]]
-    items = [i for i in safe_items(host) if os.path.normpath(i.path or "") not in keep]
+    items = [i for i in safe_items(host, table.touchable) if not under(i.path, keep)]
     print("deskcheck: measuring what can be freed...", file=sys.stderr)
     measure(items, budget=60)
     extra = password_items(host, run, cfg["space"]["journal_keep_mib"])
@@ -472,7 +492,14 @@ def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool) -
         return 0
     if free is not None:
         wanted = [w.strip() for w in re.split(r"[,\s]+", free) if w.strip()]
-        by_id = {i.id: i for i in safe + password}
+        by_id = {i.id: i for i in safe}
+        refused = [w for w in wanted if any(w == i.id for i in password)]
+        if refused:
+            print(f"deskcheck: {', '.join(refused)} needs your password; deskcheck --clean offers it and asks first",
+                  file=sys.stderr)
+            wanted = [w for w in wanted if w not in refused]
+            if not wanted:
+                return 3
         if wanted == ["all"]:
             chosen = list(safe)
         else:
@@ -483,7 +510,7 @@ def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool) -
                 if len(unknown) == len(wanted):
                     return 3
             chosen = [by_id[w] for w in wanted if w in by_id]
-        return _run_items(chosen, host.home, interactive=False, dry_run=dry_run, style=style)
+        return _run_items(chosen, host.home, interactive=False, dry_run=dry_run, style=style, state=state)
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print("deskcheck: --clean asks before each item and needs a terminal; use --free instead",
               file=sys.stderr)
@@ -502,21 +529,31 @@ def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool) -
             chosen.append(item)
     if dry_run:
         return 0
-    return _run_items(chosen, host.home, interactive=True, dry_run=False, style=style)
+    return _run_items(chosen, host.home, interactive=True, dry_run=False, style=style, state=state)
 
 
-def _run_items(items: list[Item], home: str, interactive: bool, dry_run: bool, style) -> int:
+def _run_items(items: list[Item], home: str, interactive: bool, dry_run: bool, style, state=None) -> int:
     failed = 0
+    freed: list[str] = []
     before = _free_bytes(home)
     for item in items:
         if dry_run:
             print(f"would free {item.id}: {fmt.size(item.size)}, {item.title}  ($ {item.command})")
             continue
         print(f"freeing {item.id}: {item.title}")
-        if not do(item, home, interactive):
+        if do(item, home, interactive):
+            freed.append(item.id)
+        else:
             failed += 1
             if item.kind == "password":
                 print(f"  to do it yourself: {item.command}")
+    if freed and state is not None:
+        # The sizes of the last survey no longer hold for what was just freed.
+        survey = state.read_json("scan.json", None)
+        if isinstance(survey, dict) and isinstance(survey.get("savings"), dict):
+            for ident in freed:
+                survey["savings"].pop(ident, None)
+            state.write_json("scan.json", survey)
     after = _free_bytes(home)
     if not dry_run and before is not None and after is not None and items:
         print(f"free space on the disk of the home folder: {fmt.size(before)} before, {fmt.size(after)} now")

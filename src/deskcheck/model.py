@@ -58,6 +58,19 @@ def exit_code_for(level: Level) -> int:
     return EXIT_OK
 
 
+SECTION_OF_CHECK = {"disks": "disks", "drives": "drives", "sensors": "sensors", "cloud": "clouds",
+                    "indexer": "clouds", "watches": "clouds", "space": "space", "folders": "folders",
+                    "system": "system", "battery": "battery", "backups": "backups"}
+
+
+def section_of(key: str) -> str:
+    """The section of the report a finding belongs to, read from its key."""
+    check = key.split(".", 1)[0]
+    if check == "deskcheck":
+        return key.split(":", 1)[-1]
+    return SECTION_OF_CHECK.get(check, check)
+
+
 def clean_key(key: str) -> str:
     """A key without control characters, so that it survives every output."""
     return "".join(ch if ch.isprintable() else "_" for ch in key)
