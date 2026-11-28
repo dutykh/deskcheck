@@ -1,0 +1,53 @@
+# Author: Dr. Denys Dutykh (Mathematics Department, Khalifa University of Science and Technology,
+# Abu Dhabi, UAE)
+[project]
+name = "deskcheck"
+version = "1.0.0"
+description = "Health report for Linux desktops and laptops: disks and their fill forecast, cloud sync clients, drive health, space to free"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "LGPL-2.1-or-later"
+license-files = ["LICENSE"]
+authors = [{name = "Dr. Denys Dutykh"}]
+keywords = ["linux", "desktop", "laptop", "disk-usage", "monitoring", "pcloud", "dropbox", "cloud-storage", "smart", "cli"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Monitoring",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/dutykh/deskcheck"
+
+[project.scripts]
+deskcheck = "deskcheck.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]
+figure = ["matplotlib>=3.8"]
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/deskcheck"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "realmachine: reads this machine's own files and programs; off unless selected with -m realmachine",
+]
+addopts = "-m 'not realmachine'"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "SIM", "I"]
+ignore = ["SIM102", "SIM105", "SIM108", "B904"]

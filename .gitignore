@@ -1,0 +1,13 @@
+# Author: Dr. Denys Dutykh (Mathematics Department, Khalifa University of Science and Technology,
+# Abu Dhabi, UAE)
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+uv.lock
+CLAUDE.md
+AGENTS.md

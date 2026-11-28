@@ -1,0 +1,259 @@
+# Author: Dr. Denys Dutykh (Mathematics Department, Khalifa University of Science and Technology,
+#         Abu Dhabi, UAE)
+# License: LGPL-2.1-or-later, see the LICENSE file of the distribution.
+"""The disks: their use, their inodes, their forecast, and the mounts that do not answer."""
+
+from __future__ import annotations
+
+import fnmatch
+import os
+
+from deskcheck import fmt
+from deskcheck.history import fill_level, fit
+from deskcheck.model import Level, Row, Section, SummaryLine
+from deskcheck.mounts import Mount, dedupe
+
+GIB = 1 << 30
+ENOTCONN = 107
+FORECAST_MIN_SIZE = 8 * GIB  # a small partition such as /boot/efi is judged by its percentage alone
+
+
+def _uuids(host) -> dict[str, str]:
+    """The filesystem identifier of each device, so that the history survives a renamed device."""
+    folder = host.path("dev", "disk", "by-uuid")
+    out: dict[str, str] = {}
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return out
+    for name in names:
+        try:
+            target = os.readlink(os.path.join(folder, name))
+        except OSError:
+            continue
+        out[os.path.basename(target)] = name
+    return out
+
+
+def history_key(host, mount: Mount, uuids: dict[str, str]) -> str:
+    if mount.source.startswith("/dev/"):
+        try:
+            device = os.path.basename(os.path.realpath(host.path(mount.source)))
+        except OSError:
+            device = os.path.basename(mount.source)
+        if device in uuids:
+            return f"disk:{uuids[device]}"
+    return f"disk:{mount.fstype}:{mount.source}:{mount.path}"
+
+
+def measure(answer: dict) -> dict:
+    frsize = int(answer.get("frsize") or 0)
+    size = int(answer.get("blocks") or 0) * frsize
+    free = int(answer.get("bfree") or 0) * frsize
+    avail = int(answer.get("bavail") or 0) * frsize
+    used = max(0, size - free)
+    pct = 100.0 * used / (used + avail) if used + avail > 0 else 0.0
+    files = int(answer.get("files") or 0)
+    ffree = int(answer.get("ffree") or 0)
+    ipct = 100.0 * (files - ffree) / files if files > 0 else None
+    return {"size": size, "used": used, "avail": avail, "pct": pct, "inodes_pct": ipct,
+            "readonly": bool(int(answer.get("flag") or 0) & os.ST_RDONLY)}
+
+
+def silence_finding(section: Section, ctx, mount: Mount, status: str, key: str, display: str,
+                    critical: bool) -> None:
+    """What to say about a mount that did not answer its probe."""
+    level = Level.CRITICAL if critical else Level.WARNING
+    if status == "stuck":
+        job, _index = ctx.jobs[mount.point]
+        since = fmt.when(job.stuck_since, ctx.now) if job.stuck_since else "an earlier run"
+        section.add(key, level, f"{display} has not answered since {since}; deskcheck sends it no new "
+                    "question until the one still waiting returns.",
+                    hint="The program serving this mount may hang; restarting it, or the machine, frees it.")
+    elif status == "silent":
+        section.add(key, level, f"{display} did not answer within "
+                    f"{ctx.cfg['general']['probe_timeout']:g} s.",
+                    hint="The program serving this mount may hang or the network may be down.")
+    elif status == f"errno:{ENOTCONN}":
+        tool = "fusermount3" if ctx.host.program("fusermount3") else "fusermount"
+        section.add(key, Level.CRITICAL, f"{display} is a dead mount: the program that served it has "
+                    "stopped, and every access to it fails.",
+                    hint="Unmount it, then start its program again.",
+                    command=f"{tool} -uz {display}")
+    elif status.startswith("errno:"):
+        number = int(status.split(":", 1)[1])
+        section.add(key, level, f"{display} answered with an error ({os.strerror(number)}).")
+    else:
+        section.add(key, level, f"{display} could not be asked ({status}).")
+
+
+def check(ctx) -> Section:
+    cfg = ctx.cfg["disks"]
+    section = Section("disks", "Disks")
+    ignore = cfg["ignore"]
+    uuids = _uuids(ctx.host)
+    entries = []
+    rows_by_key: dict[str, Row] = {}
+    measured: list[dict] = []
+    for mount in dedupe(ctx.mounts.of_class("local", "removable", "memory")):
+        display = ctx.display(mount.point)
+        if any(fnmatch.fnmatchcase(mount.path, pattern) or fnmatch.fnmatchcase(display, pattern)
+               for pattern in ignore):
+            continue
+        answer, status = ctx.statvfs(mount)
+        if status != "ok":
+            silence_finding(section, ctx, mount, status, f"disks.answer:{display}", display,
+                            critical=mount.klass == "local")
+            section.rows.append(Row(section.findings[-1].level, display, section.findings[-1].message))
+            measured.append({"mount": display, "fstype": mount.fstype, "class": mount.klass, "answered": False})
+            continue
+        m = measure(answer)
+        info = {"mount": display, "points": [ctx.display(p) for p in mount.points], "fstype": mount.fstype,
+                "class": mount.klass, "answered": True, "size": m["size"], "used": m["used"],
+                "available": m["avail"], "used_pct": round(m["pct"], 2),
+                "inodes_pct": None if m["inodes_pct"] is None else round(m["inodes_pct"], 2),
+                "readonly": m["readonly"] or mount.readonly}
+        level = Level.OK
+        key = f"disks.usage:{display}"
+        if not info["readonly"] and m["size"] > 0:
+            level = ctx.graded(key, m["pct"], cfg["notice_pct"], cfg["warning_pct"], cfg["critical_pct"], margin=2)
+            if m["size"] >= 10 * cfg["critical_free_gib"] * GIB and m["avail"] < cfg["critical_free_gib"] * GIB:
+                level = Level.CRITICAL
+            elif m["size"] >= 10 * cfg["warning_free_gib"] * GIB and m["avail"] < cfg["warning_free_gib"] * GIB:
+                level = max(level, Level.WARNING)
+            if mount.klass == "removable":
+                level = min(level, Level.NOTICE)
+        text = (f"{fmt.size(m['used'])} of {fmt.size(m['size'])} used ({fmt.pct(m['pct'])}), "
+                f"{fmt.size(m['avail'])} free")
+        if info["readonly"]:
+            text += ", read-only"
+        if level > Level.OK:
+            section.add(key, level, f"{display} is {fmt.pct(m['pct'])} full: {fmt.size(m['avail'])} free "
+                        f"of {fmt.size(m['size'])}.",
+                        hint="deskcheck --free list shows what can be freed safely." if mount.klass == "local" else "")
+        if m["inodes_pct"] is not None and not info["readonly"]:
+            ikey = f"disks.inodes:{display}"
+            ilevel = ctx.graded(ikey, m["inodes_pct"], cfg["inode_notice_pct"], cfg["inode_warning_pct"], None, 2)
+            if ilevel > Level.OK:
+                section.add(ikey, ilevel, f"{display} has used {fmt.pct(m['inodes_pct'])} of its inodes "
+                            "(the number of files it can hold).")
+                text += f"; inodes {fmt.pct(m['inodes_pct'])}"
+        label = display + ("" if mount.klass == "local" else f" ({mount.klass})")
+        row = Row(level, label, f"{mount.fstype:<6} {text}")
+        section.rows.append(row)
+        if mount.klass == "local" and not info["readonly"] and m["size"] >= FORECAST_MIN_SIZE:
+            hkey = history_key(ctx.host, mount, uuids)
+            entries.append((hkey, display, m["size"], m["used"], m["avail"]))
+            rows_by_key[hkey] = row
+            info["history_key"] = hkey
+        measured.append(info)
+    if ctx.state.writable:
+        ctx.history.record(entries, ctx.now)
+    elif not ctx.history.loaded:
+        ctx.history.load()
+    for hkey, display, _size, _used, avail in entries:
+        trend = fit(ctx.history.series.get(hkey, []), cfg["trend_days"], cfg["trend_min_hours"],
+                    cfg["trend_min_growth_gib"] * GIB)
+        row = rows_by_key[hkey]
+        info = next(i for i in measured if i.get("history_key") == hkey)
+        info["trend"] = trend_json(trend)
+        row.more.append(trend_text(trend, cfg))
+        if trend.state == "growing" and trend.days_to_full is not None:
+            level = fill_level(trend.days_to_full, cfg["fill_notice_days"], cfg["fill_warning_days"],
+                               cfg["fill_critical_days"])
+            info["trend"]["level"] = level.lower
+            if level > Level.OK:
+                section.add(f"disks.fill:{display}", level,
+                            f"{display} will be full in {fmt.days_phrase(trend.days_to_full)} at the pace of "
+                            f"the last {cfg['trend_days']:g} days ({fmt.rate(trend.slope)}).",
+                            hint="deskcheck --free list shows what can be freed safely.")
+                row.level = max(row.level or Level.OK, level)
+        else:
+            level = Level.OK
+        if trend.pace is not None and trend.pace >= 256 * (1 << 20):
+            pace_days = avail / trend.pace
+            if pace_days < cfg["fill_critical_days"] and level < Level.CRITICAL:
+                section.add(f"disks.burst:{display}", Level.WARNING,
+                            f"{display} grew by {fmt.size(trend.pace)} in the last 24 hours; at that pace it "
+                            f"is full in {fmt.days_phrase(pace_days)}.",
+                            hint="deskcheck --scan shows which folders grew.")
+                row.level = max(row.level or Level.OK, Level.WARNING)
+    other = []
+    for mount in dedupe(ctx.mounts.of_class("network", "fuse")):
+        display = ctx.display(mount.point)
+        if any(fnmatch.fnmatchcase(mount.path, p) or fnmatch.fnmatchcase(display, p) for p in ignore):
+            continue
+        answer, status = ctx.statvfs(mount)
+        if status == "ok":
+            m = measure(answer)
+            section.rows.append(Row(Level.OK, f"{display} ({mount.klass})",
+                                    f"{mount.fstype:<6} answers; {fmt.size(m['used'])} of {fmt.size(m['size'])} used"))
+            other.append({"mount": display, "fstype": mount.fstype, "class": mount.klass, "answered": True,
+                          "size": m["size"], "used": m["used"], "available": m["avail"]})
+        else:
+            silence_finding(section, ctx, mount, status, f"disks.answer:{display}", display, critical=True)
+            section.rows.append(Row(section.findings[-1].level, f"{display} ({mount.klass})",
+                                    section.findings[-1].message))
+            other.append({"mount": display, "fstype": mount.fstype, "class": mount.klass, "answered": False})
+    section.data = {"filesystems": measured, "other_mounts": other}
+    local_rows = [i for i in measured if i.get("class") == "local" and i.get("answered")]
+    usage = ", ".join(f"{i['mount']} {fmt.pct(i['used_pct'])}" for i in local_rows)
+    section.summary = [
+        SummaryLine("Disk space", ("disks.usage", "disks.answer"),
+                    f"{usage} (notice {cfg['notice_pct']:g}, warning {cfg['warning_pct']:g}, "
+                    f"critical {cfg['critical_pct']:g} %)" if usage else "no local disk measured"),
+        SummaryLine("Inodes", ("disks.inodes",),
+                    ", ".join(f"{i['mount']} {fmt.pct(i['inodes_pct'])}" for i in local_rows
+                              if i.get("inodes_pct") is not None) or "n/a"),
+        SummaryLine("Disk growth", ("disks.fill", "disks.burst"), growth_summary(measured, cfg)),
+    ]
+    for info in local_rows:
+        brief = f"{fmt.pct(info['used_pct'])}  {fmt.size(info['used'])} of {fmt.size(info['size'])}, " \
+                f"{fmt.size(info['available'])} free"
+        trend = info.get("trend") or {}
+        if trend.get("state") == "growing" and trend.get("days_to_full") is not None:
+            brief += f"; full in {fmt.days_phrase(trend['days_to_full'])}"
+        elif trend.get("state") in ("steady", "shrinking"):
+            brief += f"; {trend['state']}"
+        level = max((f.level for f in section.findings if f.key.endswith(":" + info["mount"])), default=Level.OK)
+        section.brief.append(Row(level, info["mount"], brief))
+    return section
+
+
+def trend_json(trend) -> dict:
+    return {"state": trend.state, "samples": trend.samples, "span_hours": round(trend.span_hours, 1),
+            "slope_bytes_per_day": None if trend.slope is None else round(trend.slope),
+            "pace_24h_bytes_per_day": None if trend.pace is None else round(trend.pace),
+            "days_to_full": None if trend.days_to_full is None else round(trend.days_to_full, 1)}
+
+
+def trend_text(trend, cfg) -> str:
+    window = f"{cfg['trend_days']:g} days"
+    if trend.state == "none":
+        return "forecast: no measurement yet"
+    if trend.state == "collecting":
+        return (f"forecast: collecting measurements ({fmt.plural(trend.samples, 'measurement')} over "
+                f"{fmt.duration(trend.span_hours * 3600)}; it needs 3 over {cfg['trend_min_hours']:g} hours)")
+    if trend.state == "growing":
+        text = f"growing {fmt.rate(trend.slope)} over the last {window}"
+        if trend.days_to_full is not None:
+            text += f"; full in {fmt.days_phrase(trend.days_to_full)}"
+        return text
+    if trend.state == "shrinking":
+        return f"shrinking {fmt.rate(-trend.slope)} over the last {window}"
+    return f"steady over the last {window}"
+
+
+def growth_summary(measured: list[dict], cfg) -> str:
+    parts = []
+    for info in measured:
+        trend = info.get("trend")
+        if not trend:
+            continue
+        if trend["state"] == "growing" and trend.get("days_to_full") is not None:
+            parts.append(f"{info['mount']} full in {fmt.days_phrase(trend['days_to_full'])}")
+        else:
+            parts.append(f"{info['mount']} {trend['state']}")
+    if not parts:
+        return "n/a"
+    return ", ".join(parts) + f" (notice below {cfg['fill_notice_days']:g} days)"

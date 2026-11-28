@@ -1,0 +1,111 @@
+# Author: Dr. Denys Dutykh (Mathematics Department, Khalifa University of Science and Technology,
+#         Abu Dhabi, UAE)
+"""The mount list: escapes, classes, one entry per filesystem, and paths located without a touch."""
+
+import os
+
+from conftest import DATA
+
+from deskcheck import mounts
+from deskcheck.mounts import MountTable
+
+
+def _table(home="/home/user"):
+    found = mounts.parse((DATA / "mountinfo.txt").read_bytes())
+    for mount in found:
+        mounts.classify(mount, home)
+    return MountTable(mounts=found, home=home)
+
+
+def _by_point(table):
+    return {m.point: m for m in table.mounts}
+
+
+def test_octal_escapes_give_back_spaces_tabs_newlines_and_backslashes():
+    points = set(_by_point(_table()))
+    assert b"/media/user/My Disk" in points
+    assert b"/mnt/odd\tname\\x" in points
+    assert b"/mnt/new\nline" in points
+    assert b"/mnt/caf\xe9" in points
+
+
+def test_every_mount_gets_the_class_that_decides_how_it_is_treated():
+    by = _by_point(_table())
+    assert by[b"/"].klass == "local"
+    assert by[b"/boot/efi"].klass == "local"
+    assert by[b"/tmp"].klass == "memory"
+    assert by[b"/run/snapd/ns"].klass == "pseudo"
+    assert by[b"/snap/firefox/9228"].klass == "pseudo"
+    assert by[b"/run/user/1000/doc"].klass == "pseudo"
+    assert by[b"/run/user/1000/gvfs"].klass == "pseudo"
+    assert by[b"/tmp/.mount_pCloudgBNdFK"].klass == "appimage"
+    assert (by[b"/home/user/pCloudDrive"].klass, by[b"/home/user/pCloudDrive"].provider) == ("cloud", "pcloud")
+    assert (by[b"/home/user/koofr"].klass, by[b"/home/user/koofr"].provider) == ("cloud", "rclone")
+    assert by[b"/mnt/nas"].klass == "network"
+    assert by[b"/home/user/remote"].klass == "network"
+    assert by[b"/media/user/My Disk"].klass == "removable"
+    assert by[b"/tank"].klass == "local"
+    assert by[b"/mnt/thing"].klass == "fuse"
+
+
+def test_a_local_disk_served_through_fuse_may_hang_and_is_never_touched_directly():
+    by = _by_point(_table())
+    assert by[b"/mnt/ntfs"].klass == "local" and by[b"/mnt/ntfs"].may_hang
+    assert not by[b"/"].may_hang
+    assert by[b"/proc/sys/fs/binfmt_misc"].fstype in ("autofs", "binfmt_misc")
+
+
+def test_btrfs_subvolumes_of_one_device_count_once_under_the_shortest_point():
+    table = _table()
+    local = mounts.dedupe(table.of_class("local"))
+    btrfs = [m for m in local if m.fstype == "btrfs"]
+    assert len(btrfs) == 1
+    assert btrfs[0].point == b"/home/btr"
+    assert set(btrfs[0].points) == {b"/home/btr", b"/srv/data"}
+
+
+def test_paths_are_located_from_their_text_and_cloud_paths_are_unsafe():
+    table = _table()
+    assert table.locate("/home/user/pCloudDrive/Books/a.pdf").point == b"/home/user/pCloudDrive"
+    assert table.locate("/home/user/pCloudDriveX").point == b"/"
+    assert table.locate("/home/user/.cache").point == b"/"
+    assert not table.is_safe("/home/user/pCloudDrive/Books")
+    assert not table.is_safe("/mnt/nas/share")
+    assert table.is_safe("/home/user/.cache/uv")
+    assert table.is_safe("/proc/meminfo")
+
+
+def test_the_mount_hidden_under_another_on_the_same_point_is_not_used():
+    data = (b"1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+            b"2 1 0:40 / /data rw - ext4 /dev/sdb1 rw\n"
+            b"3 1 0:41 / /data rw - fuse.sshfs h:/ rw\n")
+    found = mounts.parse(data)
+    for mount in found:
+        mounts.classify(mount)
+    table = MountTable(mounts=found, home="/home/u")
+    assert table.locate("/data/x").klass == "network"
+
+
+def test_a_link_into_a_cloud_drive_is_caught_without_entering_the_drive(tmp_path):
+    home = tmp_path / "home"
+    cloud = home / "Cloud"
+    home.mkdir()
+    (home / "Books").symlink_to(cloud / "Books")
+    data = (f"1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+            f"2 1 0:40 / {cloud} rw - fuse pCloud.fs rw\n").encode()
+    found = mounts.parse(data)
+    for mount in found:
+        mounts.classify(mount, str(home))
+    table = MountTable(mounts=found, home=str(home))
+    resolved, safe = table.safe_resolve(str(home / "Books" / "x.pdf"))
+    assert resolved == os.path.join(str(cloud), "Books", "x.pdf")
+    assert safe is False
+    plain, safe_plain = table.safe_resolve(str(home / "notes.txt"))
+    assert plain == str(home / "notes.txt") and safe_plain
+
+
+def test_the_folder_survey_knows_which_mount_points_below_home_it_must_not_enter():
+    points = _table().danger_points("/home/user")
+    assert b"/home/user/pCloudDrive" in points
+    assert b"/home/user/remote" in points
+    assert b"/home/user/koofr" in points

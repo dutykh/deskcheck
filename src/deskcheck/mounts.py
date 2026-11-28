@@ -1,0 +1,303 @@
+# Author: Dr. Denys Dutykh (Mathematics Department, Khalifa University of Science and Technology,
+#         Abu Dhabi, UAE)
+# License: LGPL-2.1-or-later, see the LICENSE file of the distribution.
+"""The mounts of the machine, read from the kernel's own list and sorted into classes.
+
+The list is /proc/self/mountinfo, read as bytes so that any name survives. Each mount gets a
+class that decides how deskcheck treats it:
+
+``local``      a disk of the machine (ext4, btrfs, xfs, vfat, ...), measured and forecast;
+``removable``  a disk on USB or a card reader, measured, never worse than a notice;
+``memory``     /tmp on tmpfs, measured without a forecast;
+``network``    NFS, SMB, sshfs and the like, asked whether they answer;
+``cloud``      a cloud drive (pCloud, rclone, google-drive-ocamlfuse, ...), whose size is the
+               plan of the account, reported among the cloud services;
+``fuse``       another FUSE filesystem, asked whether it answers;
+``appimage``   the read-only image of a running AppImage, ignored;
+``pseudo``     everything else (proc, sysfs, cgroups, snaps, portals, ...), ignored.
+
+The function :func:`locate` finds the mount holding a path from the text of the path alone,
+with no system call, so that deskcheck never touches a path on a mount that may hang.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+
+PSEUDO_TYPES = {
+    "proc", "sysfs", "devtmpfs", "devpts", "cgroup", "cgroup2", "securityfs", "debugfs", "tracefs",
+    "pstore", "bpf", "configfs", "fusectl", "mqueue", "hugetlbfs", "autofs", "binfmt_misc",
+    "efivarfs", "nsfs", "rpc_pipefs", "nfsd", "selinuxfs", "overlay", "squashfs", "ramfs",
+    "fuse.portal", "fuse.gvfsd-fuse", "fuse.snapfuse", "fuse.lxcfs", "iso9660", "udf", "erofs",
+    "binder", "devfs", "zonefs", "functionfs", "tmpfs",
+}
+LOCAL_TYPES = {
+    "ext2", "ext3", "ext4", "xfs", "btrfs", "bcachefs", "f2fs", "jfs", "reiserfs", "zfs", "vfat",
+    "msdos", "exfat", "ntfs", "ntfs3", "fuseblk", "hfsplus", "apfs", "nilfs2", "jffs2", "ubifs",
+}
+NETWORK_TYPES = {
+    "nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "ceph", "afs", "coda", "ncpfs", "lustre",
+    "fuse.sshfs", "fuse.glusterfs", "fuse.davfs", "davfs", "fuse.curlftpfs", "fuse.s3fs", "gpfs",
+}
+CLOUD_TYPES = {
+    "fuse.rclone": "rclone",
+    "fuse.google-drive-ocamlfuse": "google-drive-ocamlfuse",
+    "fuse.onedriver": "onedriver",
+    "fuse.megafuse": "mega",
+    "fuse.dbxfs": "dropbox",
+    "fuse.goofys": "s3",
+    "fuse.mount-s3": "s3",
+}
+CLOUD_SOURCES = {
+    "pCloud.fs": "pcloud",
+    "pcloudfs": "pcloud",
+}
+
+_ESCAPE = re.compile(rb"\\([0-7]{3})")
+
+
+def unescape(field_bytes: bytes) -> bytes:
+    """Undo the octal escapes of mountinfo (\\040 space, \\011 tab, \\012 newline, \\134 \\)."""
+    return _ESCAPE.sub(lambda m: bytes([int(m.group(1), 8)]), field_bytes)
+
+
+@dataclass
+class Mount:
+    mount_id: int
+    parent_id: int
+    major: int
+    minor: int
+    root: bytes
+    point: bytes
+    options: list[str]
+    fstype: str
+    source: str
+    super_options: list[str]
+    klass: str = "pseudo"
+    provider: str = ""
+    removable: bool = False
+    points: list[bytes] = field(default_factory=list)
+
+    @property
+    def path(self) -> str:
+        return os.fsdecode(self.point)
+
+    @property
+    def readonly(self) -> bool:
+        return "ro" in self.options
+
+    @property
+    def device(self) -> str:
+        return f"{self.major}:{self.minor}"
+
+    @property
+    def kernel_dev(self) -> int:
+        """The device number as the kernel writes it in fdinfo (``sdev``): major << 20 | minor."""
+        return (self.major << 20) | self.minor
+
+    @property
+    def may_hang(self) -> bool:
+        """Whether a system call on a path of this mount could block for good."""
+        return self.klass in ("network", "cloud", "fuse", "removable", "appimage") or (
+            self.fstype.startswith("fuse") or self.fstype == "autofs"
+        )
+
+    @property
+    def measured(self) -> bool:
+        return self.klass in ("local", "removable", "memory")
+
+
+def parse(data: bytes) -> list[Mount]:
+    mounts: list[Mount] = []
+    for raw in data.split(b"\n"):
+        if not raw.strip():
+            continue
+        parts = raw.split(b" ")
+        try:
+            sep = parts.index(b"-", 6)
+            mount_id, parent_id = int(parts[0]), int(parts[1])
+            major_text, minor_text = parts[2].split(b":")
+            fstype = unescape(parts[sep + 1]).decode("utf-8", "replace")
+            source = unescape(parts[sep + 2]).decode("utf-8", "surrogateescape") if len(parts) > sep + 2 else ""
+            super_options = parts[sep + 3].decode("utf-8", "replace").split(",") if len(parts) > sep + 3 else []
+            mounts.append(Mount(
+                mount_id=mount_id,
+                parent_id=parent_id,
+                major=int(major_text),
+                minor=int(minor_text),
+                root=unescape(parts[3]),
+                point=unescape(parts[4]),
+                options=parts[5].decode("utf-8", "replace").split(","),
+                fstype=fstype,
+                source=source,
+                super_options=super_options,
+            ))
+        except (ValueError, IndexError):
+            continue
+    return mounts
+
+
+def _is_removable(host, mount: Mount) -> bool:
+    """A disk is removable when the kernel says so or when it hangs off a USB bus."""
+    link = host.path("sys", "dev", "block", mount.device)
+    try:
+        target = os.readlink(link)
+    except OSError:
+        return False
+    if "/usb" in target:
+        return True
+    parts = target.rstrip("/").split("/")
+    # A partition's folder sits inside its disk's folder; the disk carries the flag.
+    for depth in (1, 2):
+        if len(parts) > depth:
+            disk = parts[-depth]
+            flag = host.read_text("sys", "block", disk, "removable", default="")
+            if flag and flag.strip() == "1":
+                return True
+    return False
+
+
+def classify(mount: Mount, home: str = "", host=None) -> None:
+    fstype = mount.fstype
+    point = mount.path
+    if fstype == "tmpfs":
+        mount.klass = "memory" if point in ("/tmp", "/var/tmp") else "pseudo"
+        return
+    if fstype.startswith("fuse.") and "appimage" in fstype.lower():
+        mount.klass = "appimage"
+        return
+    if point.startswith("/tmp/.mount_") and fstype.startswith("fuse"):
+        mount.klass = "appimage"
+        return
+    if fstype in PSEUDO_TYPES or point.startswith(("/proc/", "/sys/", "/dev/", "/run/user/", "/run/snapd")):
+        if fstype not in LOCAL_TYPES or point.startswith(("/proc/", "/sys/")):
+            mount.klass = "pseudo"
+            return
+    if fstype in CLOUD_TYPES:
+        mount.klass, mount.provider = "cloud", CLOUD_TYPES[fstype]
+        return
+    if mount.source in CLOUD_SOURCES and fstype.startswith("fuse"):
+        mount.klass, mount.provider = "cloud", CLOUD_SOURCES[mount.source]
+        return
+    if fstype in NETWORK_TYPES or (fstype.startswith("fuse") and mount.source.startswith(("http://", "https://"))):
+        mount.klass = "network"
+        return
+    if fstype in LOCAL_TYPES:
+        mount.klass = "local"
+        on_usb = host is not None and _is_removable(host, mount)
+        if on_usb or (point.startswith(("/media/", "/run/media/")) and fstype != "zfs"):
+            mount.klass, mount.removable = "removable", True
+        return
+    if fstype.startswith("fuse"):
+        mount.klass = "fuse"
+        return
+    mount.klass = "pseudo"
+
+
+def dedupe(mounts: list[Mount]) -> list[Mount]:
+    """One entry per filesystem: bind mounts and btrfs subvolumes of one device count once.
+
+    The entry kept is the one with the shortest mount point (``/`` rather than ``/home`` on one
+    btrfs filesystem), and it lists every mount point of the filesystem.
+    """
+    groups: dict[tuple, Mount] = {}
+    order: list[tuple] = []
+    for mount in mounts:
+        if mount.source.startswith("/dev/") and mount.fstype not in ("zfs",):
+            key: tuple = (mount.fstype, mount.source)
+        else:
+            key = (mount.fstype, mount.device, mount.source)
+        if key not in groups:
+            groups[key] = mount
+            mount.points = [mount.point]
+            order.append(key)
+            continue
+        kept = groups[key]
+        kept.points.append(mount.point)
+        if len(mount.point) < len(kept.point):
+            mount.points = kept.points
+            groups[key] = mount
+    return [groups[key] for key in order]
+
+
+@dataclass
+class MountTable:
+    mounts: list[Mount]
+    home: str
+
+    @classmethod
+    def read(cls, host) -> MountTable:
+        data = host.read_bytes("proc", "self", "mountinfo", default=b"") or b""
+        mounts = parse(data)
+        for mount in mounts:
+            classify(mount, host.home, host)
+        return cls(mounts=mounts, home=host.home)
+
+    def visible(self) -> list[Mount]:
+        """The mounts a path can reach: of several mounts on one point, the last one."""
+        last: dict[bytes, Mount] = {}
+        for mount in self.mounts:
+            last[mount.point] = mount
+        return [m for m in self.mounts if last[m.point] is m]
+
+    def of_class(self, *classes: str) -> list[Mount]:
+        return [m for m in self.visible() if m.klass in classes]
+
+    def locate(self, path: str | bytes) -> Mount | None:
+        """The mount holding a path, found from its text alone (no system call)."""
+        raw = os.fsencode(path) if isinstance(path, str) else path
+        raw = os.path.normpath(raw) if raw else b"/"
+        best: Mount | None = None
+        for mount in self.visible():
+            point = mount.point
+            if point == b"/" or raw == point or raw.startswith(point.rstrip(b"/") + b"/"):
+                if best is None or len(point) >= len(best.point):
+                    best = mount
+        return best
+
+    def is_safe(self, path: str | bytes) -> bool:
+        """Whether deskcheck may touch a path itself: it lies on a local disk, in memory, or
+        on the mount of the home folder (if that one hung, nothing on the desktop would run)."""
+        mount = self.locate(path)
+        if mount is None:
+            return True
+        if mount.klass in ("local", "memory", "pseudo") and not mount.may_hang:
+            return True
+        home_mount = self.locate(self.home)
+        return home_mount is not None and mount is home_mount
+
+    def safe_resolve(self, path: str) -> tuple[str, bool]:
+        """Resolve the symbolic links of a path one component at a time, never asking a mount
+        that may hang. Returns the path reached and whether it is safe to touch."""
+        path = os.path.abspath(os.path.expanduser(path))
+        parts = [p for p in path.split("/") if p]
+        resolved = "/"
+        hops = 0
+        while parts:
+            candidate = os.path.join(resolved, parts.pop(0))
+            if not self.is_safe(candidate):
+                return os.path.join(candidate, *parts) if parts else candidate, False
+            try:
+                target = os.readlink(candidate)
+            except OSError:
+                resolved = candidate
+                continue
+            hops += 1
+            if hops > 40:
+                return candidate, False
+            target = target if target.startswith("/") else os.path.join(os.path.dirname(candidate), target)
+            target = os.path.normpath(target)
+            parts = [p for p in target.split("/") if p] + parts
+            resolved = "/"
+        return resolved, self.is_safe(resolved)
+
+    def danger_points(self, under: str) -> list[bytes]:
+        """Mount points below a folder that a walk must not enter (anything but local disks)."""
+        base = os.fsencode(os.path.abspath(under)).rstrip(b"/") + b"/"
+        out = []
+        for mount in self.visible():
+            if mount.point.startswith(base) and (mount.klass != "local" or mount.may_hang):
+                out.append(mount.point)
+        return out

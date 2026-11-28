@@ -1,0 +1,107 @@
+# Author: Dr. Denys Dutykh (Mathematics Department, Khalifa University of Science and Technology,
+#         Abu Dhabi, UAE)
+"""The runner and the probes keep their deadlines, whatever the child does."""
+
+import os
+import subprocess
+import sys
+import time
+
+from deskcheck import run
+from deskcheck.probe import Job, Prober, process_start
+from deskcheck.state import State
+
+
+def test_a_program_that_never_ends_is_stopped_at_its_deadline():
+    began = time.monotonic()
+    result = run.run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.5)
+    assert result.timed_out
+    assert time.monotonic() - began < 1.5
+
+
+def test_a_missing_program_is_reported_without_raising():
+    result = run.run(["no-such-program-anywhere"], timeout=1)
+    assert not result.ok and "not found" in result.error
+
+
+def test_input_reaches_the_program_and_its_output_comes_back():
+    result = run.run([sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"], timeout=5,
+                     input=b"hello")
+    assert result.ok and result.text.strip() == "HELLO"
+
+
+def test_the_child_inherits_no_stream_of_the_parent(tmp_path):
+    code = "import os; print(sorted(int(f) for f in os.listdir('/proc/self/fd')))"
+    result = run.run([sys.executable, "-c", code], timeout=5)
+    descriptors = eval(result.text)
+    assert descriptors[:3] == [0, 1, 2] and len(descriptors) <= 4
+
+
+def test_a_probe_answers_for_a_real_folder(tmp_path):
+    job = Job(tag="t", op="statvfs", paths=[os.fsencode(tmp_path)])
+    Prober(None, timeout=5).run([job])
+    answer = job.answer(0)
+    assert answer is not None and answer["blocks"] > 0
+
+
+def test_a_probe_on_a_missing_path_reports_its_error_number(tmp_path):
+    job = Job(tag="t", op="stat", paths=[os.fsencode(tmp_path / "missing")])
+    Prober(None, timeout=5).run([job])
+    assert job.answer(0)["errno"] == 2
+
+
+class SilentProber(Prober):
+    """A prober whose child for the tag 'hung' never answers, like a mount whose daemon hangs."""
+
+    def spawn(self, job):
+        if job.tag == "hung":
+            return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                    stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                    start_new_session=True)
+        return super().spawn(job)
+
+
+def test_a_mount_that_never_answers_costs_only_the_deadline_and_the_others_are_kept(tmp_path):
+    good = Job(tag="local", op="statvfs", paths=[os.fsencode(tmp_path)])
+    hung = Job(tag="hung", op="statvfs", paths=[b"/nowhere"])
+    began = time.monotonic()
+    SilentProber(None, timeout=0.8).run([good, hung])
+    took = time.monotonic() - began
+    assert took < 0.8 + 0.5
+    assert good.answer(0) is not None
+    assert hung.answer(0) is None
+
+
+def test_no_new_probe_goes_to_a_mount_whose_last_probe_is_still_stuck(tmp_path):
+    state = State(tmp_path / "state")
+    state.ensure()
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+    try:
+        start = process_start(sleeper.pid)
+        state.write_json("stuck.json", {"/home/u/pCloudDrive": {"pid": sleeper.pid, "start": start,
+                                                                "since": 1000.0}})
+        spawned = []
+
+        class Counting(Prober):
+            def spawn(self, job):
+                spawned.append(job.tag)
+                return super().spawn(job)
+
+        job = Job(tag="/home/u/pCloudDrive", op="statvfs", paths=[b"/home/u/pCloudDrive"])
+        Counting(state, timeout=1).run([job])
+        assert spawned == []
+        assert job.stuck_since == 1000.0
+        assert "/home/u/pCloudDrive" in state.read_json("stuck.json", {})
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+
+
+def test_the_record_of_a_stuck_probe_is_dropped_once_its_process_has_gone(tmp_path):
+    state = State(tmp_path / "state")
+    state.ensure()
+    state.write_json("stuck.json", {"/mnt/x": {"pid": 2**22 - 1, "start": 1, "since": 5.0}})
+    job = Job(tag="/mnt/x", op="statvfs", paths=[os.fsencode(tmp_path)])
+    Prober(state, timeout=5).run([job])
+    assert job.answer(0) is not None
+    assert state.read_json("stuck.json", {}) == {}

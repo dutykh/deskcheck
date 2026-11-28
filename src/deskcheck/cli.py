@@ -1,0 +1,255 @@
+# Author: Dr. Denys Dutykh (Mathematics Department, Khalifa University of Science and Technology,
+#         Abu Dhabi, UAE)
+# License: LGPL-2.1-or-later, see the LICENSE file of the distribution.
+"""The command ``deskcheck``: options, modes and exit codes.
+
+Exit codes follow the monitoring convention: 0 when nothing crossed a warning threshold, 1 for
+a warning, 2 for a critical problem, 3 for a mistake in the command or the settings; 130 after
+Ctrl-C.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+from deskcheck import __version__, config, fmt, machine, render
+from deskcheck import run as runmod
+from deskcheck.checks import PREVIOUS, Context, all_checks, guarded, probe_mounts
+from deskcheck.history import History
+from deskcheck.host import Host
+from deskcheck.model import EXIT_USAGE, Level, Report, apply_acks
+from deskcheck.mounts import MountTable
+from deskcheck.probe import Prober
+from deskcheck.procs import ProcTable
+from deskcheck.state import State, default_dir
+
+SECTIONS = [ident for ident, _title, _fn in all_checks()]
+
+EPILOG = """\
+exit codes:
+  0  nothing crossed a warning threshold (notices included)
+  1  at least one warning
+  2  at least one critical problem
+  3  a mistake in the command or in the settings
+
+settings: ~/.config/deskcheck/config.toml (or $DESKCHECK_CONFIG); every setting can also be
+given as an environment variable DESKCHECK_SECTION__KEY, for example
+  DESKCHECK_DISKS__WARNING_PCT=85 deskcheck --brief
+deskcheck --init-config writes a commented example; deskcheck --print-config shows them all.
+"""
+
+
+class UsageError(Exception):
+    pass
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str):  # argparse would exit 2, which means CRITICAL to a monitor
+        raise UsageError(message)
+
+
+def build_parser() -> Parser:
+    p = Parser(prog="deskcheck", formatter_class=argparse.RawDescriptionHelpFormatter, epilog=EPILOG,
+               description="A health report for Linux desktops and laptops: disks and when they fill, "
+                           "cloud sync clients, drive health, space that can be freed, and the rest "
+                           "of the machine.")
+    out = p.add_argument_group("what to print")
+    out.add_argument("--brief", action="store_true", help="a dozen lines: disks, clouds, space, problems")
+    out.add_argument("-j", "--json", action="store_true", help="JSON instead of text")
+    out.add_argument("--section", metavar="NAMES",
+                     help="only these sections, separated by commas: " + ", ".join(SECTIONS))
+    out.add_argument("--color", metavar="WHEN", choices=("auto", "always", "never"),
+                     help="colour: auto (default), always or never")
+    out.add_argument("--no-color", action="store_true", help="the same as --color=never")
+    out.add_argument("-q", "--quiet", action="store_true", help="print nothing (with --notify)")
+    out.add_argument("--debug", action="store_true", help="show the details of a check that failed")
+    survey = p.add_argument_group("the survey of the folders")
+    survey.add_argument("--scan", action="store_true", help="survey the folders now, before the report")
+    survey.add_argument("--no-scan", action="store_true", help="never start a survey, not even in the background")
+    survey.add_argument("--scan-only", action="store_true", help=argparse.SUPPRESS)
+    space = p.add_argument_group("freeing space")
+    space.add_argument("--clean", action="store_true", help="offer the safe clean-ups one at a time")
+    space.add_argument("--free", metavar="WHAT",
+                       help="free safe items without questions: list, all, or names separated by commas")
+    space.add_argument("--dry-run", action="store_true", help="with --clean or --free: say what would be done")
+    space.add_argument("-y", "--yes", action="store_true", help="with --clean: no questions (as --free all)")
+    alerts = p.add_argument_group("alerts")
+    alerts.add_argument("--notify", action="store_true", help="send an alert when something new needs attention")
+    alerts.add_argument("--notify-test", action="store_true", help="send a test message and the current state")
+    setup = p.add_argument_group("settings and diagnosis")
+    setup.add_argument("--config", metavar="FILE", help="read the settings from this file")
+    setup.add_argument("--print-config", action="store_true", help="print the settings in force, as TOML")
+    setup.add_argument("--init-config", action="store_true", help="write a commented example settings file")
+    setup.add_argument("--doctor", action="store_true", help="what this machine offers to the checks")
+    p.add_argument("-V", "--version", action="store_true", help="print the version and exit")
+    return p
+
+
+def make_state(cfg: config.Config, host: Host) -> State:
+    path = cfg["general"]["state_dir"]
+    state = State(os.path.expanduser(path) if path else default_dir(host.env, host.home))
+    state.ensure()
+    return state
+
+
+def build_context(host: Host, cfg: config.Config, state: State, debug: bool = False) -> Context:
+    now = host.now()
+    mounts = MountTable.read(host)
+    procs = ProcTable.read(host, mounts)
+    history = History(state, cfg["disks"]["history_days"])
+    previous = state.read_json(PREVIOUS, {})
+    previous = previous.get("findings", {}) if isinstance(previous, dict) else {}
+    return Context(host=host, cfg=cfg, state=state, mounts=mounts, procs=procs, history=history,
+                   previous=previous if isinstance(previous, dict) else {}, now=now, debug=debug)
+
+
+def build_report(host: Host, cfg: config.Config, state: State, sections: list[str] | None = None,
+                 debug: bool = False, prober: Prober | None = None) -> tuple[Report, Context]:
+    ctx = build_context(host, cfg, state, debug)
+    if prober is None:
+        prober = Prober(state if state.writable else None, timeout=cfg["general"]["probe_timeout"],
+                        proc_root=host.path("proc"))
+    probe_mounts(ctx, prober)
+    chosen = []
+    for ident, title, function in all_checks():
+        if sections and ident not in sections:
+            continue
+        chosen.append(guarded(ident, title, function, ctx))
+    report = Report(version=__version__, generated=ctx.now, machine=machine.describe(host, cfg.machine_name),
+                    sections=chosen, config_file=cfg.file)
+    if not state.writable:
+        report.notes.append(f"the state folder cannot be written ({state.problem}): no history, "
+                            "no forecast and no memory of alerts")
+    apply_acks(report.findings, cfg.acks, ctx.now)
+    remember(report, ctx, sections)
+    return report, ctx
+
+
+def remember(report: Report, ctx: Context, sections: list[str] | None) -> None:
+    """Keep the levels of this run for the hysteresis of the next, with the time each began."""
+    findings = {}
+    for finding in report.findings:
+        if finding.level <= Level.OK:
+            continue
+        before = ctx.previous.get(finding.key) or {}
+        since = before.get("since") if isinstance(before, dict) else None
+        finding.since = float(since) if since else ctx.now
+        findings[finding.key] = {"level": int(finding.level), "since": finding.since}
+    if sections:
+        # A partial run keeps what the other sections found last time.
+        for key, entry in ctx.previous.items():
+            if key.split(".", 1)[0] not in sections and key not in findings:
+                findings[key] = entry
+    ctx.state.write_json(PREVIOUS, {"generated": ctx.now, "findings": findings})
+
+
+def parse_sections(text: str | None) -> list[str] | None:
+    if not text:
+        return None
+    chosen = [part.strip().lower() for part in text.split(",") if part.strip()]
+    unknown = [part for part in chosen if part not in SECTIONS]
+    if unknown:
+        raise UsageError(f"unknown section {', '.join(unknown)} (known: {', '.join(SECTIONS)})")
+    return chosen
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        runmod.kill_all()
+        sys.stderr.write("\ndeskcheck: interrupted\n")
+        return 130
+    except BrokenPipeError:
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except OSError:
+            pass
+        return 0
+
+
+def _main(argv: list[str] | None) -> int:
+    parser = build_parser()
+    wants_json = "--json" in (argv if argv is not None else sys.argv[1:]) or "-j" in (argv or sys.argv[1:])
+    try:
+        args = parser.parse_args(argv)
+        sections = parse_sections(args.section)
+    except UsageError as err:
+        return usage(str(err), wants_json)
+    if args.version:
+        print(f"deskcheck {__version__}")
+        return 0
+    if os.geteuid() == 0:
+        return usage("deskcheck reports on the desktop of a user: run it as that user, not as root", args.json)
+    host = Host()
+    overrides = {}
+    if args.color:
+        overrides["general.color"] = args.color
+    if args.no_color:
+        overrides["general.color"] = "never"
+    try:
+        cfg = config.load(host.env, host.home, machine.label(host), explicit=args.config, overrides=overrides)
+    except config.ConfigError as err:
+        return usage(f"settings: {err}", args.json)
+    if args.print_config:
+        sys.stdout.write(config.dump(cfg.values))
+        return 0
+    if args.init_config:
+        from deskcheck import doctor
+        return doctor.init_config(host)
+    style = render.Style(render.use_color(cfg["general"]["color"], sys.stdout, host.env))
+    state = make_state(cfg, host)
+    if args.doctor:
+        from deskcheck import doctor
+        return doctor.run(host, cfg, state, style)
+    if args.scan_only:
+        from deskcheck import scan
+        return scan.refresh(host, cfg, state, quiet=True)
+    if args.clean or args.free:
+        from deskcheck import savings
+        if args.clean and args.free:
+            return usage("--clean and --free go one at a time", args.json)
+        if args.clean and args.yes:
+            args.free, args.clean = "all", False
+        return savings.act(host, cfg, state, style, clean=args.clean, free=args.free, dry_run=args.dry_run)
+    if args.scan and not args.no_scan:
+        from deskcheck import scan
+        if not args.quiet and not args.json:
+            sys.stderr.write("deskcheck: surveying the folders (this may take a few minutes)...\n")
+        scan.refresh(host, cfg, state, quiet=True, wait=600)
+    report, ctx = build_report(host, cfg, state, sections, debug=args.debug)
+    if args.notify_test:
+        from deskcheck import alerts
+        return alerts.test(report, cfg, state, host)
+    if not args.quiet:
+        if args.json:
+            sys.stdout.write(render.json_report(report))
+        elif args.brief:
+            sys.stdout.write(render.brief_report(report, style))
+        else:
+            sys.stdout.write(render.text_report(report, style))
+        sys.stdout.flush()
+    if args.notify:
+        from deskcheck import alerts
+        alerts.notify(report, cfg, state, host)
+    if not args.no_scan and not args.scan:
+        from deskcheck import scan
+        scan.maybe_background(host, cfg, state, interactive=sys.stdout.isatty() and not args.quiet)
+    return report.exit_code
+
+
+def usage(message: str, as_json: bool = False) -> int:
+    if as_json:
+        sys.stdout.write(render.error_json(message))
+    sys.stderr.write(f"deskcheck: {fmt.safe(message)}\n")
+    return EXIT_USAGE
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+
+__all__ = ["main", "build_report", "build_context"]

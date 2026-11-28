@@ -1,0 +1,23 @@
+44 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
+28 53 0:34 / /proc/sys/fs/binfmt_misc rw,relatime shared:14 - autofs systemd-1 rw,fd=39,pgrp=1,timeout=0,minproto=5,maxproto=5,direct,pipe_ino=26844
+188 44 7:14 / /snap/firefox/9228 ro,nodev,relatime shared:179 - squashfs /dev/loop14 ro,errors=continue,threads=single
+294 44 0:47 / /tmp rw,nosuid,nodev shared:263 - tmpfs tmpfs rw,nr_inodes=1048576,inode64,usrquota
+318 44 259:1 / /boot/efi rw,relatime shared:287 - vfat /dev/nvme0n1p1 rw,fmask=0022,dmask=0022,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro
+322 28 0:48 / /proc/sys/fs/binfmt_misc rw,nosuid,nodev,noexec,relatime shared:291 - binfmt_misc binfmt_misc rw
+465 34 0:29 /snapd/ns /run/snapd/ns rw,nosuid,nodev - tmpfs tmpfs rw,size=9483076k,nr_inodes=819200,mode=755,inode64
+1789 380 0:79 / /run/user/1000/doc rw,nosuid,nodev,relatime shared:1438 - fuse.portal portal rw,user_id=1000,group_id=1000
+5332 380 0:117 / /run/user/1000/gvfs rw,nosuid,nodev,relatime shared:1949 - fuse.gvfsd-fuse gvfsd-fuse rw,user_id=1000,group_id=1000
+5866 294 0:120 / /tmp/.mount_pCloudgBNdFK ro,nosuid,nodev,relatime shared:1967 - fuse.pCloud.AppImage pCloud.AppImage ro,user_id=1000,group_id=1000
+1812 44 0:80 / /home/user/pCloudDrive rw,nosuid,nodev,relatime shared:1456 - fuse pCloud.fs rw,user_id=1000,group_id=1000
+60 44 0:50 /@home /home/btr rw,relatime shared:5 - btrfs /dev/sda2 rw,space_cache=v2,subvolid=257,subvol=/@home
+61 44 0:51 /@data /srv/data rw,relatime - btrfs /dev/sda2 rw,space_cache=v2,subvolid=258,subvol=/@data
+70 44 8:17 / /media/user/My\040Disk rw,nosuid,nodev,relatime - exfat /dev/sdb1 rw
+71 44 8:33 / /mnt/odd\011name\134x rw - ext4 /dev/sdc1 rw
+72 44 8:49 / /mnt/new\012line rw - ext4 /dev/sdd1 rw
+73 44 8:65 / /mnt/café rw - ext4 /dev/sde1 rw
+80 44 0:90 / /mnt/nas rw,relatime - nfs4 nas.local:/export rw,vers=4.2
+81 44 0:91 / /home/user/remote rw,nosuid,nodev - fuse.sshfs user@host:/ rw,user_id=1000
+82 44 0:92 / /home/user/koofr rw,nosuid,nodev - fuse.rclone koofr: rw,user_id=1000
+83 44 0:93 / /tank rw - zfs tank/data rw
+84 44 0:94 / /mnt/ntfs rw - fuseblk /dev/sdf1 rw,user_id=0
+85 44 0:95 / /mnt/thing rw - fuse.something thing rw
