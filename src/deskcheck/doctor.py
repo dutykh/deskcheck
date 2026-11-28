@@ -17,6 +17,7 @@ from deskcheck.procs import ProcTable
 
 PROGRAMS = [
     ("busctl", "drive health through UDisks2"),
+    ("fwupdmgr", "firmware updates known to the firmware service"),
     ("systemctl", "failed services"),
     ("timedatectl", "clock synchronisation"),
     ("gsettings", "the settings of the search indexer"),

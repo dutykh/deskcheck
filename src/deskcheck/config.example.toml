@@ -39,6 +39,12 @@
 # wear_notice_pct = 80
 # wear_warning_pct = 90
 
+# [firmware]
+# enabled = true              # the BIOS of the board and the firmware updates fwupd knows of
+# bios_notice_days = 365      # a BIOS older than this gives a notice (0: never)
+# fwupd = true                # read fwupd's own list of updates, without the network
+# metadata_notice_days = 30   # a list of fwupd older than this gives a notice (fwupdmgr refresh)
+
 # [sensors]
 # enabled = true
 # margin_c = 5.0              # degrees below a sensor's own critical limit that give a warning

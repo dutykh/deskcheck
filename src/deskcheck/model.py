@@ -58,8 +58,8 @@ def exit_code_for(level: Level) -> int:
     return EXIT_OK
 
 
-SECTION_OF_CHECK = {"disks": "disks", "drives": "drives", "sensors": "sensors", "cloud": "clouds",
-                    "indexer": "clouds", "watches": "clouds", "space": "space", "folders": "folders",
+SECTION_OF_CHECK = {"disks": "disks", "drives": "drives", "firmware": "firmware", "sensors": "sensors",
+                    "cloud": "clouds", "indexer": "clouds", "watches": "clouds", "space": "space", "folders": "folders",
                     "system": "system", "battery": "battery", "backups": "backups"}
 
 

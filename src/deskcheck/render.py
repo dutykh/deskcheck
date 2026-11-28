@@ -19,7 +19,7 @@ from deskcheck import fmt
 from deskcheck.model import Finding, Level, Report, Row, Section
 
 SCHEMA = 1
-BRIEF_LABELS = {"disks": "Disk", "drives": "Drive", "sensors": "Sensors", "clouds": "Cloud",
+BRIEF_LABELS = {"disks": "Disk", "drives": "Drive", "firmware": "Firmware", "sensors": "Sensors", "clouds": "Cloud",
                 "space": "Space", "folders": "Folders", "system": "System", "battery": "Battery",
                 "backups": "Backup"}
 

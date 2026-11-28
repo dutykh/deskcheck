@@ -114,6 +114,12 @@ def when(epoch: float, now: float | None = None) -> str:
     return f"{day} {time.strftime('%b %Y', moment)}"
 
 
+def day(epoch: float) -> str:
+    """A date without its hour: 22 Nov 2026."""
+    moment = time.localtime(epoch)
+    return f"{moment.tm_mday} {time.strftime('%b %Y', moment)}"
+
+
 def stamp(epoch: float) -> str:
     """A full date and time for the header of the report: 28 November 2026, 09:12."""
     moment = time.localtime(epoch)

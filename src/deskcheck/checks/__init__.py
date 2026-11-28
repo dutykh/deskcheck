@@ -143,7 +143,7 @@ def prefetch_all(ctx: Context, sections: list[str] | None) -> None:
     import os
 
     from deskcheck import savings
-    from deskcheck.checks import drives, indexer, system
+    from deskcheck.checks import drives, firmware, indexer, system
 
     def wanted(name: str) -> bool:
         return sections is None or name in sections
@@ -151,6 +151,9 @@ def prefetch_all(ctx: Context, sections: list[str] | None) -> None:
     host, cfg = ctx.host, ctx.cfg
     if wanted("drives") and cfg["drives"]["enabled"] and host.program("busctl"):
         ctx.prefetch(drives.MANAGED, 10)
+    if wanted("firmware") and cfg["firmware"]["enabled"] and cfg["firmware"]["fwupd"] and host.program("fwupdmgr"):
+        ctx.prefetch(firmware.GET_UPDATES, 20)
+        ctx.prefetch(firmware.GET_REMOTES, 20)
     if wanted("system"):
         if host.program("systemctl"):
             for user in (False, True):
@@ -192,11 +195,12 @@ def guarded(ident: str, title: str, function: Callable[[Context], Section], ctx:
 
 
 def all_checks() -> list[tuple[str, str, Callable[[Context], Section]]]:
-    from deskcheck.checks import backups, cloud, disks, drives, hardware, space, system
+    from deskcheck.checks import backups, cloud, disks, drives, firmware, hardware, space, system
 
     return [
         ("disks", "Disks", disks.check),
         ("drives", "Drives", drives.check),
+        ("firmware", "Firmware", firmware.check),
         ("sensors", "Sensors", hardware.sensors),
         ("clouds", "Cloud services", cloud.check),
         ("space", "Space to free", space.check),

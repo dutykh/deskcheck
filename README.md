@@ -2,7 +2,7 @@
 
 # deskcheck
 
-A health report for Linux desktops and laptops. Each time it runs, deskcheck answers five questions: how full is each disk and when will it be full at the present pace; are the cloud sync clients (pCloud, Dropbox, Koofr, Nextcloud and others) running, mounted and in step, and how full are their plans; what can be freed safely, with the exact command for each item; are the drives themselves healthy; and is anything else wrong with the machine. It is written in Python with its standard library alone, asks for no password, sends nothing over the network unless its settings say so, and never freezes on a cloud drive whose program hangs.
+A health report for Linux desktops and laptops. Each time it runs, deskcheck answers five questions: how full is each disk and when will it be full at the present pace; are the cloud sync clients (pCloud, Dropbox, Koofr, Nextcloud and others) running, mounted and in step, and how full are their plans; what can be freed safely, with the exact command for each item; are the drives and the firmware in order; and is anything else wrong with the machine. It is written in Python with its standard library alone, asks for no password, sends nothing over the network unless its settings say so, and never freezes on a cloud drive whose program hangs.
 
 It is the twin, for the machines on a desk, of [vpsusagecheck](https://github.com/dutykh/vpsusagecheck), which watches a server. A brief report, as it prints in a morning routine (this one from a desktop with pCloud and Dropbox, before any setting was written):
 
@@ -18,7 +18,7 @@ Notice   The desktop search indexer reads the cloud drive ~/pCloudDrive, which c
 Overall  NOTICE, 2 notices
 ```
 
-The full report adds the drives, the temperatures, every cloud client in detail, the space to free item by item, the largest and fastest-growing folders, the system, the battery of a laptop, the backups, and a summary with one line per check and the thresholds it was held against.
+The full report adds the drives, the firmware, the temperatures, every cloud client in detail, the space to free item by item, the largest and fastest-growing folders, the system, the battery of a laptop, the backups, and a summary with one line per check and the thresholds it was held against.
 
 ## Contents
 
@@ -43,6 +43,8 @@ Here `xᵢ` is the time of measurement `i` in days, `yᵢ` the bytes in use, `k 
 The figure shows the forecast on a simulated disk of 500 GiB filling by 3 GiB a day, measured at the irregular times of someone who runs deskcheck each morning and now and then in the afternoon; the line fitted by deskcheck's own code gives 2.99 GiB a day and a full disk in about 21 days. It is drawn by [docs/forecast_figure.py](docs/forecast_figure.py).
 
 **Drives and temperatures.** The drives are read through UDisks2, the disk service of the desktop, which needs no password: for an NVMe drive the critical-warning flags, the wear in percent, the spare capacity against its threshold, the media errors, the temperature against the drive's own limits, the hours of power and the data written; for a SATA drive its SMART verdict, bad sectors and temperature, read from its properties so that the drive is never woken. The sensors of the kernel give the temperatures of the processor, the graphics, the memory and the board; absurd readings (a sensor with no probe fitted reads −61 °C) are discarded, and a temperature warns only near the sensor's own critical limit (5 °C below it, critical at it), or from 105 °C for a sensor that states none. A processor at its own limit slows itself down to stay there, so for a processor the approach is a notice and the limit a warning; recent processors run at 95 °C under load by design.
+
+**Firmware.** The version and date of the BIOS come from the firmware tables the kernel shows in `/sys/class/dmi/id`, readable without a password; a BIOS older than a year gives a notice, a reminder to look at the maker's site, since many makers of boards publish their BIOS there and nowhere else. The firmware service of Linux, fwupd, knows the updates that makers publish on the LVFS; deskcheck reads them from its local list (`fwupdmgr get-updates --json`, which needs no network and asks no question), with a warning for an update its maker marks as high or critical or that mends a security fault and a notice for the others, and says when that list has not been refreshed for a month (`fwupdmgr refresh`). Installing the updates stays with `fwupdmgr update`.
 
 **Cloud services.** Each client is checked in the way it allows: whether it runs, whether its drive or folder is there and answers, whether it is in step, and how full its plan is. The section [Cloud services](#cloud-services) says how each one is read.
 
@@ -73,6 +75,7 @@ The checks use the programs of a usual desktop when they are there, and say so w
 | Program | What it gives |
 |---|---|
 | `busctl` (systemd) | the health of the drives through UDisks2 |
+| `fwupdmgr` (fwupd) | the firmware updates known to the firmware service |
 | `systemctl`, `timedatectl` | failed services, the clock's synchronisation |
 | `gsettings` | the settings of the GNOME search indexer |
 | `du`, `find`, `nice`, `ionice` | the survey of the folders, at the lowest priority |
@@ -88,7 +91,7 @@ The checks use the programs of a usual desktop when they are there, and say so w
 | `deskcheck` | the full report |
 | `deskcheck --brief` | a dozen lines: each disk, each cloud, the space to free, every problem |
 | `deskcheck --json` | the same facts for other programs |
-| `deskcheck --section disks,clouds` | only some sections: disks, drives, sensors, clouds, space, folders, system, battery, backups |
+| `deskcheck --section disks,clouds` | only some sections: disks, drives, firmware, sensors, clouds, space, folders, system, battery, backups |
 | `deskcheck --scan` | survey the folders now, before the report |
 | `deskcheck --clean` | offer the clean-ups one at a time, asking before each |
 | `deskcheck --free list` | the safe items and their names |
@@ -222,7 +225,7 @@ ruff check src tests                 # the style
 uv run --group figure python docs/forecast_figure.py   # the figure of this README
 ```
 
-The tests, 105 of them (two read the machine itself and run with `uv run --group dev pytest -m realmachine`), check the mount list read correctly (spaces, escapes, names that are not valid text, btrfs subvolumes, cloud, network, AppImage and duplicate mounts); a mount that never answers reported within its time limit while the other answers are kept, a probe that survives its kill written down, and no new question sent to a mount still stuck; the survey split down to a stuck mount however deep it lies, a backup on a share looked at by a child process; a sleeping SATA drive raising nothing, the datasets of a ZFS pool judged together; the forecast exact on a disk filling 1 GiB a day, silent before three measurements over 36 hours, and the 24-hour pace taken only from a measurement 18 to 36 hours old; Dropbox's status read from a fake socket that speaks its protocol, with its refusals and silences; pCloud's log read only since the client started; the drives, sensors and battery read from sample files; the space to free counting only files that no environment shares, and no clean-up following a link; the settings refused with the key named (a file that is not text and absurd numbers included), and their precedence; the alerts sent once, reminded after a day, closed by an all-clear, kept when a delivery fails, and untouched by a run of some sections; the JSON valid on awkward names; no colour codes when piped; and the exit codes 0, 1, 2 and 3.
+The tests, 110 of them (two read the machine itself and run with `uv run --group dev pytest -m realmachine`), check the mount list read correctly (spaces, escapes, names that are not valid text, btrfs subvolumes, cloud, network, AppImage and duplicate mounts); a mount that never answers reported within its time limit while the other answers are kept, a probe that survives its kill written down, and no new question sent to a mount still stuck; the survey split down to a stuck mount however deep it lies, a backup on a share looked at by a child process; a sleeping SATA drive raising nothing, the datasets of a ZFS pool judged together; the BIOS judged by its age, and the firmware updates by what their makers say of them; the forecast exact on a disk filling 1 GiB a day, silent before three measurements over 36 hours, and the 24-hour pace taken only from a measurement 18 to 36 hours old; Dropbox's status read from a fake socket that speaks its protocol, with its refusals and silences; pCloud's log read only since the client started; the drives, sensors and battery read from sample files; the space to free counting only files that no environment shares, and no clean-up following a link; the settings refused with the key named (a file that is not text and absurd numbers included), and their precedence; the alerts sent once, reminded after a day, closed by an all-clear, kept when a delivery fails, and untouched by a run of some sections; the JSON valid on awkward names; no colour codes when piped; and the exit codes 0, 1, 2 and 3.
 
 The code lives in `src/deskcheck`: `cli.py` (the command), `model.py` (findings and verdicts), `run.py` and `probe.py` (programs and filesystem questions under deadlines), `mounts.py`, `procs.py`, `config.py`, `history.py` (the forecast), `alerts.py`, `render.py`, `scan.py` (the survey), `savings.py` (the space to free), and one module per check in `checks/`.
 

@@ -73,6 +73,13 @@ SCHEMA: dict[str, dict[str, Opt]] = {
         "wear_notice_pct": _pct(80, "NVMe wear that gives a notice"),
         "wear_warning_pct": _pct(90, "NVMe wear that gives a warning"),
     },
+    "firmware": {
+        "enabled": Opt("bool", True, "report the BIOS and the firmware updates the firmware service knows of"),
+        "bios_notice_days": Opt("float", 365, "age of the BIOS that gives a notice (0: never)", 0, 36500),
+        "fwupd": Opt("bool", True, "ask the firmware service (fwupd) for the updates it knows, without the network"),
+        "metadata_notice_days": Opt("float", 30, "age of the list of the firmware service that gives a notice", 1,
+                                    3650),
+    },
     "sensors": {
         "enabled": Opt("bool", True, "read the temperature sensors"),
         "margin_c": Opt("float", 5.0, "degrees below a sensor's own critical limit that give a warning", 0, 50),
