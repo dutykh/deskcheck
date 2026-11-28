@@ -99,8 +99,8 @@ def test_a_probe_that_survives_its_kill_is_written_down(tmp_path, monkeypatch):
 
 
 def test_kept_folders_and_unsafe_places_keep_their_items_out(machine):
-    assert savings.under("/h/.cache/research-library/files", ["/h/.cache/research-library"])
-    assert not savings.under("/h/.cache/research-library-old", ["/h/.cache/research-library"])
+    assert savings.under("/h/.cache/big-dataset/files", ["/h/.cache/big-dataset"])
+    assert not savings.under("/h/.cache/big-dataset-old", ["/h/.cache/big-dataset"])
     (machine.home / ".cache" / "pip").mkdir(parents=True)
     assert [i.id for i in savings.safe_items(machine.host())] == ["pip-cache"]
     assert savings.safe_items(machine.host(), where=lambda path: None) == []

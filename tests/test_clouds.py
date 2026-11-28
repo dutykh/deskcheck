@@ -183,9 +183,9 @@ def test_a_client_that_starts_with_the_session_but_does_not_run_warns(machine):
 
 def test_a_plan_read_by_a_command_is_judged_even_when_the_command_exits_non_zero(machine):
     machine.mounts()
-    machine.runner.table[("rlib", "quota", "--json")] = ok(
+    machine.runner.table[("drive-quota", "--json")] = ok(
         '{"total": 1099511627776, "used": 1055531162664, "percent": 96.0, "level": "urgent"}', code=1)
-    settings = '[[cloud]]\nname = "Koofr"\nkind = "command"\nquota_command = ["rlib", "quota", "--json"]\n'
+    settings = '[[cloud]]\nname = "Koofr"\nkind = "command"\nquota_command = ["drive-quota", "--json"]\n'
     section = cloud.check(context(machine, settings, prober=StubProber({"/": vfs(900, 300)})))
     finding = next(f for f in section.findings if f.key == "cloud.quota:Koofr")
     assert finding.level == Level.WARNING and "96 % full" in finding.message

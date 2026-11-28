@@ -101,9 +101,9 @@ def test_known_findings_are_read_with_their_reason_level_and_date(tmp_path):
 
 
 def test_clouds_and_backups_are_checked_like_the_rest(tmp_path):
-    cfg = load(tmp_path, '[[cloud]]\nname = "Koofr"\nkind = "command"\nquota_command = ["rlib", "quota", "--json"]\n'
+    cfg = load(tmp_path, '[[cloud]]\nname = "Koofr"\nkind = "command"\nquota_command = ["drive-quota", "--json"]\n'
                          '[[backup]]\nname = "Library"\npath = "~/x/*.log"\n')
-    assert cfg["cloud"][0]["quota_command"] == ["rlib", "quota", "--json"]
+    assert cfg["cloud"][0]["quota_command"] == ["drive-quota", "--json"]
     assert cfg["backup"][0]["max_age_hours"] == 36
     assert "cloud[1].processes: expected a list of texts" in error_of(
         tmp_path, '[[cloud]]\nname = "X"\nprocesses = "x"\n')

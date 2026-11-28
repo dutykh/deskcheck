@@ -41,7 +41,7 @@ def test_only_folders_of_known_shapes_may_be_removed():
     assert savings.path_allowed("/home/u/.cache/pip", home)
     assert savings.path_allowed("/home/u/.julia/compiled/v1.10", home)
     assert not savings.path_allowed("/home/u/.cache", home)
-    assert not savings.path_allowed("/home/u/.cache/research-library", home)
+    assert not savings.path_allowed("/home/u/.cache/big-dataset", home)
     assert not savings.path_allowed("/home/u/Documents", home)
     assert not savings.path_allowed("/home/other/.cache/pip", home)
 
