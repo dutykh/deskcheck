@@ -1,0 +1,34 @@
+# Dr. Denys Dutykh (Mathematics Department, Khalifa University of Science and Technology, Abu Dhabi, UAE)
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "deskcheck: a health report for Linux desktops and laptops"
+type: software
+authors:
+  - family-names: Dutykh
+    given-names: Denys
+    affiliation: "Khalifa University of Science and Technology"
+    orcid: "https://orcid.org/0000-0001-5247-2788"
+repository-code: "https://github.com/dutykh/deskcheck"
+license: LGPL-2.1-or-later
+version: 1.0.0
+date-released: "2026-11-28"
+keywords:
+  - linux
+  - desktop
+  - laptop
+  - disk-usage
+  - monitoring
+  - cloud-storage
+  - pcloud
+  - dropbox
+  - smart
+  - python
+  - cli
+abstract: >-
+  A health report for Linux desktops and laptops, in Python with its standard library alone:
+  the use of each disk with a least-squares forecast of the day it fills, the cloud sync
+  clients (pCloud, Dropbox, Koofr and others) with the plans of their accounts, the health of
+  the drives read through UDisks2 without a password, the space that can be freed with the
+  exact command for each item, the folders that take the space, and the rest of the machine.
+  Every question to a mount runs in a child process under a deadline, so that a cloud drive
+  whose program hangs never freezes the report; alerts go out once per new problem.

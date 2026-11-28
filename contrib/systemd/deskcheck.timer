@@ -1,0 +1,15 @@
+# Author: Dr. Denys Dutykh (Mathematics Department, Khalifa University of Science and Technology,
+# Abu Dhabi, UAE)
+#
+# Runs deskcheck.service every hour, and at the next start after a missed hour (a laptop asleep).
+[Unit]
+Description=deskcheck every hour
+
+[Timer]
+OnStartupSec=10min
+OnUnitActiveSec=1h
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
