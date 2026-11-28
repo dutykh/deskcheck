@@ -1,0 +1,523 @@
+# Author: Dr. Denys Dutykh (Mathematics Department, Khalifa University of Science and Technology,
+#         Abu Dhabi, UAE)
+# License: LGPL-2.1-or-later, see the LICENSE file of the distribution.
+"""The space that can be freed, and the clean-ups of ``--clean`` and ``--free``.
+
+Items come in three kinds. Safe items (caches of package managers, thumbnails, the Trash) can
+be freed without a password; ``--free`` frees them without questions and ``--clean`` asks
+before each. Items that need a password (old snap revisions, the system journal, the package
+cache, packages no longer needed) are shown with their exact command and run only through
+``--clean``, which asks first and lets sudo ask for the password. Items only a person should
+judge (browser caches, large old downloads) are listed and never touched.
+
+Each item is sized by what freeing it would really give back: a file with several hard links
+(as in the caches of uv, pnpm and conda, which link their files into environments) frees
+nothing, so only files with a single link count, by the blocks they occupy. Every action goes
+through the fixed table :data:`ACTIONS`; no stored text of a command is ever run, and a folder
+is removed only when its path has one of the shapes of :func:`path_allowed`, is not a link and
+belongs to the user.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+
+from deskcheck import fmt
+from deskcheck.run import find_program
+
+GIB = 1 << 30
+MIB = 1 << 20
+SNAP_LIST = ["snap", "list", "--all"]
+JOURNAL_USAGE = ["journalctl", "--disk-usage"]
+AUTOREMOVE = ["apt-get", "-s", "autoremove", "--purge"]
+AUTOREMOVE_ENV = {"LC_ALL": "C"}
+FLATPAK_RUNTIMES = ["flatpak", "list", "--runtime", "--columns=application,size"]
+PASSWORD_PROBES = [(SNAP_LIST, 15, None), (JOURNAL_USAGE, 15, None), (AUTOREMOVE, 30, AUTOREMOVE_ENV),
+                   (FLATPAK_RUNTIMES, 15, None)]
+
+
+@dataclass
+class Item:
+    id: str
+    title: str
+    kind: str
+    path: str | None
+    size: int | None
+    complete: bool = True
+    command: str = ""
+    action: str | None = None
+    note: str = ""
+    extra: dict = field(default_factory=dict)
+
+    def to_json(self, home: str) -> dict:
+        return {"id": self.id, "title": self.title, "kind": self.kind,
+                "path": fmt.home_path(self.path, home) if self.path else None,
+                "bytes": self.size, "complete": self.complete, "command": self.command or None,
+                "note": self.note or None}
+
+
+def tree_size(path: str, single_link: bool = False, budget: float = 5.0) -> tuple[int, bool]:
+    """Bytes a folder occupies (files with one link only, when asked), within a time budget."""
+    total = 0
+    stop = time.monotonic() + budget
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return 0, True
+    if not os.path.isdir(path) or os.path.islink(path):
+        return st.st_blocks * 512 if (not single_link or st.st_nlink == 1) else 0, True
+    device = st.st_dev
+    stack = [path]
+    while stack:
+        if time.monotonic() > stop:
+            return total, False
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if st.st_dev != device:
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+                        total += st.st_blocks * 512
+                    elif not single_link or st.st_nlink == 1:
+                        total += st.st_blocks * 512
+        except OSError:
+            continue
+    return total, True
+
+
+def path_allowed(path: str, home: str) -> bool:
+    """The only shapes of folder that a clean-up may remove."""
+    home = home.rstrip("/")
+    relative = path[len(home) + 1:] if path.startswith(home + "/") else None
+    if relative is None:
+        return False
+    allowed = (
+        r"\.cache/(pip|uv|yarn|node-gyp|go-build|thumbnails)",
+        r"\.npm/_cacache",
+        r"\.julia/compiled/v\d+\.\d+",
+        r"\.local/share/Trash/(files|info|expunged)",
+    )
+    return any(re.fullmatch(pattern, relative) for pattern in allowed)
+
+
+def _home(ctx_host) -> str:
+    return ctx_host.home
+
+
+def julia_versions(home: str) -> set[str] | None:
+    """The minor versions of Julia installed through juliaup, or None when unknown."""
+    path = os.path.join(home, ".julia", "juliaup", "juliaup.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    versions = set()
+    for key in (data.get("InstalledVersions") or {}):
+        match = re.match(r"(\d+)\.(\d+)", str(key))
+        if match:
+            versions.add(f"{match.group(1)}.{match.group(2)}")
+    return versions or None
+
+
+def conda_roots(home: str) -> list[str]:
+    return [os.path.join(home, name) for name in ("miniconda3", "anaconda3", "miniforge3", "mambaforge")
+            if os.path.isdir(os.path.join(home, name, "pkgs"))]
+
+
+def safe_items(host) -> list[Item]:
+    """The items that can be freed without a password, found but not yet measured."""
+    home = host.home
+    env = host.env
+    items: list[Item] = []
+
+    def add(ident, title, path, command, action, single=False, note=""):
+        if os.path.isdir(path) and not os.path.islink(path):
+            items.append(Item(ident, title, "safe", path, None, command=command, action=action,
+                              note=note, extra={"single_link": single}))
+
+    trash = os.path.join(env.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"), "Trash")
+    if os.path.isdir(trash):
+        items.append(Item("trash", "the Trash", "safe", trash, None, command="gio trash --empty", action="trash"))
+    add("thumbnails", "thumbnails of pictures", os.path.join(home, ".cache", "thumbnails"),
+        "rm -rf ~/.cache/thumbnails/*", "rm-contents")
+    add("pip-cache", "pip cache", os.path.join(home, ".cache", "pip"), "pip cache purge", "rm-dir")
+    uv_dir = env.get("UV_CACHE_DIR") or os.path.join(home, ".cache", "uv")
+    add("uv-cache", "uv cache, files no environment shares", uv_dir, "uv cache clean", "uv-clean", single=True)
+    for store in sorted(glob.glob(os.path.join(home, ".local", "share", "pnpm", "store", "v*"))):
+        add("pnpm-store", "pnpm store, packages no project uses", store, "pnpm store prune", "pnpm-prune",
+            single=True)
+        break
+    add("npm-cache", "npm cache", os.path.join(home, ".npm", "_cacache"), "npm cache clean --force", "npm-clean")
+    add("yarn-cache", "yarn cache", os.path.join(home, ".cache", "yarn"), "rm -rf ~/.cache/yarn", "rm-dir")
+    add("node-gyp", "node-gyp headers", os.path.join(home, ".cache", "node-gyp"), "rm -rf ~/.cache/node-gyp",
+        "rm-dir")
+    add("go-build", "Go build cache", os.path.join(home, ".cache", "go-build"), "go clean -cache", "go-clean")
+    for root in conda_roots(home):
+        add(f"conda-pkgs:{os.path.basename(root)}", f"conda packages of ~/{os.path.basename(root)} no "
+            "environment uses", os.path.join(root, "pkgs"), f"~/{os.path.basename(root)}/bin/conda clean --all --yes",
+            "conda-clean", single=True)
+    installed = julia_versions(home)
+    compiled = os.path.join(home, ".julia", "compiled")
+    if installed and os.path.isdir(compiled):
+        for name in sorted(os.listdir(compiled)):
+            match = re.fullmatch(r"v(\d+\.\d+)", name)
+            if match and match.group(1) not in installed:
+                add(f"julia-compiled:{name}", f"Julia files compiled for {name}, a version no longer installed",
+                    os.path.join(compiled, name), f"rm -rf ~/.julia/compiled/{name}", "rm-dir")
+    return items
+
+
+def password_items(host, run, keep_mib: float) -> list[Item]:
+    """The items that need a password, sized from the system's own commands."""
+    items: list[Item] = []
+    if find_program("snap", host.env):
+        result = run(SNAP_LIST, timeout=15)
+        revisions = []
+        for line in result.text.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 6 and "disabled" in parts[-1]:
+                revisions.append((parts[0], parts[2]))
+        if revisions:
+            size = 0
+            for name, rev in revisions:
+                try:
+                    size += os.stat(host.path("var", "lib", "snapd", "snaps", f"{name}_{rev}.snap")).st_blocks * 512
+                except OSError:
+                    pass
+            items.append(Item("snaps", f"{fmt.plural(len(revisions), 'old snap revision')} kept after updates",
+                              "password", None, size,
+                              command="snap list --all | awk '/disabled/{print $1, $3}' | "
+                                      "while read n r; do sudo snap remove \"$n\" --revision=\"$r\"; done",
+                              action="snap-remove", extra={"revisions": revisions}))
+    if find_program("journalctl", host.env):
+        result = run(JOURNAL_USAGE, timeout=15)
+        match = re.search(r"take up ([\d.]+)([KMGT]?)", result.text)
+        if result.ok and match:
+            scale = {"": 1, "K": 1 << 10, "M": MIB, "G": GIB, "T": 1 << 40}[match.group(2)]
+            used = float(match.group(1)) * scale
+            extra = used - keep_mib * MIB
+            if extra > 0:
+                items.append(Item("journal", f"system journal beyond {keep_mib:g} MiB", "password", None, int(extra),
+                                  command=f"sudo journalctl --vacuum-size={keep_mib:g}M", action="journal-vacuum"))
+    archives = host.path("var", "cache", "apt", "archives")
+    try:
+        debs = [os.path.join(archives, n) for n in os.listdir(archives) if n.endswith(".deb")]
+    except OSError:
+        debs = []
+    if debs:
+        size = 0
+        for deb in debs:
+            try:
+                size += os.stat(deb).st_blocks * 512
+            except OSError:
+                pass
+        items.append(Item("apt-cache", "downloaded packages kept by apt", "password", None, size,
+                          command="sudo apt-get clean", action="apt-clean"))
+    if find_program("apt-get", host.env):
+        result = run(AUTOREMOVE, timeout=30, extra_env=AUTOREMOVE_ENV)
+        names = re.findall(r"^Purg (\S+)", result.text, re.M) or re.findall(r"^Remv (\S+)", result.text, re.M)
+        if names:
+            size = 0
+            query = run(["dpkg-query", "-W", "-f=${Installed-Size}\n", *names], timeout=15)
+            for line in query.text.split():
+                if line.isdigit():
+                    size += int(line) * 1024
+            items.append(Item("autoremove", f"{fmt.plural(len(names), 'package')} no longer needed "
+                              f"({', '.join(names[:3])}{', ...' if len(names) > 3 else ''})", "password", None, size,
+                              command="sudo apt-get autoremove --purge", action="apt-autoremove",
+                              extra={"packages": names}))
+    if find_program("flatpak", host.env):
+        result = run(FLATPAK_RUNTIMES, timeout=15)
+        lines = [line for line in result.text.splitlines() if line.strip()]
+        if result.ok and lines:
+            items.append(Item("flatpak", f"Flatpak runtimes ({len(lines)} installed) that no application may use",
+                              "review", None, None,
+                              command="flatpak uninstall --unused",
+                              note="flatpak lists the unused ones and asks before removing them; "
+                                   "system-wide ones need your password"))
+    return items
+
+
+def review_items(host) -> list[Item]:
+    home = host.home
+    items: list[Item] = []
+    candidates = [
+        ("chrome-cache", "Chrome's cache", os.path.join(home, ".cache", "google-chrome")),
+        ("chrome-model", "Chrome's on-device language model", os.path.join(home, ".config", "google-chrome",
+                                                                          "OptGuideOnDeviceModel")),
+        ("chromium-cache", "Chromium's cache", os.path.join(home, ".cache", "chromium")),
+        ("chromium-snap-cache", "Chromium's cache", os.path.join(home, "snap", "chromium", "common", ".cache")),
+        ("firefox-cache", "Firefox's cache", os.path.join(home, ".cache", "mozilla", "firefox")),
+        ("firefox-snap-cache", "Firefox's cache", os.path.join(home, "snap", "firefox", "common", ".cache")),
+        ("indexer-db", "the database of the desktop search indexer", os.path.join(home, ".cache", "tracker3")),
+    ]
+    notes = {
+        "chrome-model": "Chrome downloads it again unless its on-device AI is turned off",
+        "indexer-db": "the indexer rebuilds it; it shrinks when the indexer is told to leave folders out",
+    }
+    for ident, title, path in candidates:
+        if os.path.isdir(path) and not os.path.islink(path):
+            items.append(Item(ident, title, "review", path, None, command=f"du -sh {fmt.home_path(path, home)}",
+                              note=notes.get(ident, "close the browser before clearing it from its settings")))
+    return items
+
+
+def downloads_dir(home: str) -> str:
+    try:
+        with open(os.path.join(home, ".config", "user-dirs.dirs"), encoding="utf-8") as handle:
+            for line in handle:
+                match = re.match(r'XDG_DOWNLOAD_DIR="(.*)"', line.strip())
+                if match:
+                    return match.group(1).replace("$HOME", home)
+    except OSError:
+        pass
+    return os.path.join(home, "Downloads")
+
+
+def old_downloads(home: str, days: float, min_mib: float, now: float, limit: int = 5) -> list[dict]:
+    folder = downloads_dir(home)
+    found = []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if entry.is_file(follow_symlinks=False) and st.st_size >= min_mib * MIB \
+                        and now - st.st_mtime >= days * 86400:
+                    found.append({"path": entry.path, "size": st.st_blocks * 512, "mtime": st.st_mtime})
+    except OSError:
+        return []
+    found.sort(key=lambda f: -f["size"])
+    return found[:limit]
+
+
+def measure(items: list[Item], budget: float) -> None:
+    """Size the items that are not sized yet, sharing a time budget."""
+    stop = time.monotonic() + budget
+    for item in items:
+        if item.size is not None or item.path is None:
+            continue
+        remaining = stop - time.monotonic()
+        if remaining <= 0:
+            item.complete = False
+            continue
+        if item.id == "trash":
+            total, complete = 0, True
+            for part in ("files", "info", "expunged"):
+                size, done = tree_size(os.path.join(item.path, part), budget=remaining)
+                total += size
+                complete = complete and done
+            item.size, item.complete = total, complete
+        else:
+            item.size, item.complete = tree_size(item.path, single_link=item.extra.get("single_link", False),
+                                                 budget=remaining)
+
+
+# ---------------------------------------------------------------------------------------------
+# Acting: the fixed table of actions
+# ---------------------------------------------------------------------------------------------
+
+def _owned(path: str) -> bool:
+    try:
+        return os.lstat(path).st_uid == os.getuid()
+    except OSError:
+        return False
+
+
+def safe_remove(path: str, home: str, contents_only: bool = False) -> bool:
+    if os.path.islink(path) or not os.path.isdir(path):
+        print(f"  left alone (not a folder): {fmt.home_path(path, home)}")
+        return False
+    if not path_allowed(path, home) or not _owned(path):
+        print(f"  refused: {fmt.home_path(path, home)} is not a folder deskcheck may empty")
+        return False
+    if contents_only:
+        ok = True
+        for entry in os.listdir(path):
+            target = os.path.join(path, entry)
+            try:
+                if os.path.isdir(target) and not os.path.islink(target):
+                    shutil.rmtree(target)
+                else:
+                    os.unlink(target)
+            except OSError:
+                ok = False
+        return ok
+    try:
+        shutil.rmtree(path)
+        return True
+    except OSError as err:
+        print(f"  could not remove {fmt.home_path(path, home)}: {err.strerror}")
+        return False
+
+
+def _call(argv: list[str], interactive: bool) -> bool:
+    program = find_program(argv[0])
+    if not program:
+        print(f"  {argv[0]} is not installed")
+        return False
+    stdin = None if interactive else subprocess.DEVNULL
+    return subprocess.call([program, *argv[1:]], stdin=stdin) == 0
+
+
+def _sudo(interactive: bool) -> list[str]:
+    return ["sudo"] if interactive else ["sudo", "-n"]
+
+
+def do(item: Item, home: str, interactive: bool) -> bool:
+    """Free one item through the fixed table of actions."""
+    action = item.action
+    if action == "trash":
+        if find_program("gio"):
+            return _call(["gio", "trash", "--empty"], interactive)
+        return all(safe_remove(os.path.join(item.path, p), home, contents_only=True)
+                   for p in ("files", "info", "expunged") if os.path.isdir(os.path.join(item.path, p)))
+    if action == "rm-dir":
+        return safe_remove(item.path, home)
+    if action == "rm-contents":
+        return safe_remove(item.path, home, contents_only=True)
+    if action == "uv-clean":
+        if find_program("uv"):
+            default = os.path.join(home, ".cache", "uv")
+            extra = [] if os.path.normpath(item.path) == default else ["--cache-dir", item.path]
+            return _call(["uv", "cache", "clean", *extra], interactive)
+        return safe_remove(item.path, home)
+    if action == "pnpm-prune":
+        return _call(["pnpm", "store", "prune"], interactive)
+    if action == "npm-clean":
+        if find_program("npm"):
+            return _call(["npm", "cache", "clean", "--force"], interactive)
+        return safe_remove(item.path, home)
+    if action == "go-clean":
+        if find_program("go"):
+            return _call(["go", "clean", "-cache"], interactive)
+        return safe_remove(item.path, home)
+    if action == "conda-clean":
+        conda = os.path.join(os.path.dirname(item.path), "bin", "conda")
+        if not os.access(conda, os.X_OK):
+            print(f"  no conda next to {fmt.home_path(item.path, home)}")
+            return False
+        return subprocess.call([conda, "clean", "--all", "--yes"],
+                               stdin=None if interactive else subprocess.DEVNULL) == 0
+    if action == "snap-remove":
+        ok = True
+        for name, rev in item.extra.get("revisions", []):
+            ok = _call([*_sudo(interactive), "snap", "remove", name, f"--revision={rev}"], interactive) and ok
+        return ok
+    if action == "journal-vacuum":
+        match = re.search(r"--vacuum-size=(\S+)", item.command)
+        return _call([*_sudo(interactive), "journalctl", f"--vacuum-size={match.group(1) if match else '200M'}"],
+                     interactive)
+    if action == "apt-clean":
+        return _call([*_sudo(interactive), "apt-get", "clean"], interactive)
+    if action == "apt-autoremove":
+        if not interactive:
+            print("  packages are removed only with --clean, where apt asks you first")
+            return False
+        return _call(["sudo", "apt-get", "autoremove", "--purge"], interactive)
+    print(f"  {item.id}: nothing deskcheck can do by itself")
+    return False
+
+
+def _free_bytes(path: str | None) -> int | None:
+    try:
+        st = os.statvfs(path or os.path.expanduser("~"))
+        return st.f_bavail * st.f_frsize
+    except OSError:
+        return None
+
+
+def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool) -> int:
+    """The modes --clean and --free."""
+    from deskcheck import run as runmod
+
+    def run(argv, timeout, **kwargs):
+        return runmod.run(argv, timeout=timeout, env=host.env, **kwargs)
+
+    keep = [os.path.normpath(os.path.expanduser(k["path"])) for k in cfg["keep"]]
+    items = [i for i in safe_items(host) if os.path.normpath(i.path or "") not in keep]
+    print("deskcheck: measuring what can be freed...", file=sys.stderr)
+    measure(items, budget=60)
+    extra = password_items(host, run, cfg["space"]["journal_keep_mib"])
+    minimum = cfg["space"]["min_mib"] * MIB
+    safe = sorted([i for i in items if (i.size or 0) >= minimum], key=lambda i: -(i.size or 0))
+    password = [i for i in extra if i.kind == "password" and (i.size or 0) >= minimum]
+    if free is not None and free.strip().lower() == "list":
+        print("Safe to free without a password (deskcheck --free NAME, or all):")
+        for item in safe:
+            print(f"  {item.id:<24} {fmt.size(item.size):>10}{'+' if not item.complete else ' '}  {item.title}")
+        if not safe:
+            print("  nothing worth freeing")
+        if password:
+            print("Needing your password (offered by deskcheck --clean):")
+            for item in password:
+                print(f"  {item.id:<24} {fmt.size(item.size):>10}   {item.title}")
+        return 0
+    if free is not None:
+        wanted = [w.strip() for w in re.split(r"[,\s]+", free) if w.strip()]
+        by_id = {i.id: i for i in safe + password}
+        if wanted == ["all"]:
+            chosen = list(safe)
+        else:
+            unknown = [w for w in wanted if w not in by_id]
+            if unknown:
+                print(f"deskcheck: unknown item {', '.join(unknown)}; deskcheck --free list names them",
+                      file=sys.stderr)
+                if len(unknown) == len(wanted):
+                    return 3
+            chosen = [by_id[w] for w in wanted if w in by_id]
+        return _run_items(chosen, host.home, interactive=False, dry_run=dry_run, style=style)
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("deskcheck: --clean asks before each item and needs a terminal; use --free instead",
+              file=sys.stderr)
+        return 3
+    chosen = []
+    for item in safe + password:
+        tag = "needs your password" if item.kind == "password" else "safe"
+        print(f"\n{style.bold(item.title)}: {fmt.size(item.size)} ({tag})\n  $ {item.command}")
+        if dry_run:
+            continue
+        try:
+            answer = input("  Free it? [y/N] ").strip().lower()
+        except EOFError:
+            break
+        if answer in ("y", "yes"):
+            chosen.append(item)
+    if dry_run:
+        return 0
+    return _run_items(chosen, host.home, interactive=True, dry_run=False, style=style)
+
+
+def _run_items(items: list[Item], home: str, interactive: bool, dry_run: bool, style) -> int:
+    failed = 0
+    before = _free_bytes(home)
+    for item in items:
+        if dry_run:
+            print(f"would free {item.id}: {fmt.size(item.size)}, {item.title}  ($ {item.command})")
+            continue
+        print(f"freeing {item.id}: {item.title}")
+        if not do(item, home, interactive):
+            failed += 1
+            if item.kind == "password":
+                print(f"  to do it yourself: {item.command}")
+    after = _free_bytes(home)
+    if not dry_run and before is not None and after is not None and items:
+        print(f"free space on the disk of the home folder: {fmt.size(before)} before, {fmt.size(after)} now")
+    return 1 if failed else 0

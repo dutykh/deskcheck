@@ -100,7 +100,7 @@ def _rows(section: Section, style: Style, width: int) -> list[str]:
     counted = {f.key for f in section.findings if not f.acknowledged and f.level > Level.OK}
     for row in section.rows:
         acknowledged = bool(row.key) and row.key in known and row.key not in counted
-        word = level_word(row.level, acknowledged=acknowledged)
+        word = row.tag or level_word(row.level, acknowledged=acknowledged)
         label = fmt.safe(row.label)
         pad = " " * max(1, width - len(label) + 1)
         lines.append(f"  {style.level(row.level, f'{word:<9}')}{label}{pad}{fmt.safe(row.text)}")
@@ -193,8 +193,11 @@ def overall(report: Report, style: Style) -> str:
 
 
 def brief_report(report: Report, style: Style) -> str:
-    out = [style.bold("deskcheck") + f" · {report.machine.get('model') or 'unknown model'}"
-           + (f" ({report.machine['chassis']})" if report.machine.get("chassis") else "")
+    machine = report.machine
+    who = machine.get("model") or "unknown model"
+    if machine.get("name"):
+        who = f"{machine['name']}, {who}"
+    out = [style.bold("deskcheck") + f" · {who}" + (f" ({machine['chassis']})" if machine.get("chassis") else "")
            + f" · {fmt.when(report.generated, report.generated)}"]
     rows: list[tuple[str, Row]] = []
     for section in report.sections:
@@ -204,7 +207,10 @@ def brief_report(report: Report, style: Style) -> str:
     for kind, row in rows:
         mark = style.level(row.level, f"{kind:<8}") if row.level and row.level > Level.OK else f"{kind:<8}"
         out.append(f"{mark} {fmt.safe(row.label):<{width}}  {fmt.safe(row.text)}")
+    said = {"space."}  # the line of the space to free already says it
     for finding in sorted(report.counted(), key=lambda f: -f.level):
+        if finding.key.startswith(tuple(said)) and finding.level < Level.WARNING:
+            continue
         word = finding.level.word if finding.level >= Level.WARNING else finding.level.lower.capitalize()
         out.append(f"{style.level(finding.level, f'{word:<8}')} {fmt.safe(finding.message)}")
         if finding.command:

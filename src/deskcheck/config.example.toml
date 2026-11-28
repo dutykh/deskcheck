@@ -1,0 +1,148 @@
+# Author: Dr. Denys Dutykh (Mathematics Department, Khalifa University of Science and Technology,
+# Abu Dhabi, UAE)
+#
+# Settings of deskcheck, a health report for Linux desktops and laptops.
+#
+# Every setting below is commented out and shows its default, so this file changes nothing
+# until a line is uncommented. deskcheck finds by itself what the machine has (the disks, the
+# sync clients that run or start with the session, the sensors); the settings are needed only
+# to change a threshold, to describe a service it cannot find, to name backups, to mark a
+# finding as known, or to send alerts. An unknown key or a wrong value stops deskcheck with a
+# message naming it. Every setting of a [section] can also be given as an environment variable
+# DESKCHECK_SECTION__KEY, for example DESKCHECK_DISKS__WARNING_PCT=85.
+
+# [general]
+# color = "auto"              # auto, always or never
+# probe_timeout = 3.0         # seconds a mount has to answer before it is reported as stuck
+# command_timeout = 10.0      # seconds a program run by a check has to finish
+# state_dir = ""              # empty: ~/.local/state/deskcheck
+
+# [disks]
+# notice_pct = 80
+# warning_pct = 90
+# critical_pct = 95
+# warning_free_gib = 5.0      # a disk of 50 GiB or more with less free space gives a warning
+# critical_free_gib = 1.0     # a disk of 10 GiB or more with less free space is critical
+# inode_notice_pct = 80
+# inode_warning_pct = 90
+# ignore = []                 # mount points to leave out, shell patterns: ["/mnt/backup*"]
+# trend_days = 7              # days of history the forecast fits its line to
+# trend_min_hours = 36        # span of measurements the forecast needs
+# trend_min_growth_gib = 1.0  # growth within the window before a disk counts as filling
+# fill_notice_days = 30       # days left before the disk is full that give a notice
+# fill_warning_days = 14
+# fill_critical_days = 3
+# history_days = 90
+
+# [drives]
+# enabled = true              # health of the drives, read through UDisks2 without a password
+# wear_notice_pct = 80
+# wear_warning_pct = 90
+
+# [sensors]
+# enabled = true
+# margin_c = 5.0              # degrees below a sensor's own critical limit that give a warning
+# fallback_warning_c = 105.0  # for a sensor that states no limit
+# ignore = []                 # sensors to leave out, as chip/label patterns: ["asusec/T_Sensor"]
+
+# [clouds]
+# autodetect = true           # find pCloud, Dropbox, Nextcloud, MEGA, ... by themselves
+# quota_notice_pct = 80       # use of the plan of a cloud service
+# quota_warning_pct = 90
+# quota_critical_pct = 98
+# log_hours = 24              # hours of a client's log that are read
+# timeout = 20.0              # seconds a status or quota command has to answer
+
+# [indexer]
+# enabled = true              # does the desktop search indexer read a cloud drive?
+
+# [watches]
+# notice_pct = 75             # file watches or watch instances in use, against the kernel's limits
+# warning_pct = 90
+
+# [space]
+# enabled = true
+# notice_gib = 5.0            # space freeable without a password that gives a notice
+# min_mib = 50                # smallest item worth listing
+# journal_keep_mib = 200      # size the system journal is reduced to by its clean-up
+# downloads_days = 90         # large downloads older than this are listed for a look
+# downloads_min_mib = 100
+
+# [scan]
+# enabled = true              # the survey of the folders, at the lowest priority
+# roots = []                  # empty: the home folder and the other local data disks
+# depth = 4
+# max_age_hours = 12          # a survey older than this is refreshed in the background
+# timeout = 600
+# top = 10
+# top_min_mib = 256
+# bigfile_mib = 1024          # files at least this big and untouched for stale_days are listed
+# stale_days = 180
+# background = true
+# skip = []                   # folders the survey never enters: ["~/VirtualBox VMs"]
+
+# [system]
+# memory_notice_pct = 85
+# memory_warning_pct = 95
+# swap_notice_pct = 50        # swap on disk; swap in memory (zram) is not judged
+# swap_warning_pct = 80
+# load_notice_per_core = 0.0  # 0 leaves the load without a verdict: a computation keeps it high
+# load_warning_per_core = 0.0
+# updates = true              # updates waiting, counted from the local package lists
+# ignore_units = []           # failed services known to be harmless: ["cloud-init*.service"]
+# reboot_warning_days = 7
+# deleted_open_notice_mib = 500
+
+# [battery]
+# notice_pct = 80             # health: the full charge against the charge it was designed for
+# warning_pct = 60
+
+# [notify]
+# preset = "none"             # none, tg-ping, notify-send or command
+# command = []                # for the preset command: ["ntfy", "publish", "mytopic", "{subject}"]
+# min_level = "warning"       # lowest level that alerts
+# repeat_hours = 22           # a problem that lasts is told again after this many hours
+# recovery = true             # an all-clear once the problems are solved
+# timeout = 60
+
+# A service deskcheck cannot find by itself. The kind command reads the plan of a cloud drive
+# from a program printing JSON with "used" and "total" in bytes, as rclone does:
+# [[cloud]]
+# name = "Koofr"
+# kind = "command"
+# quota_command = ["rclone", "about", "koofr:", "--json"]
+#
+# Any other client, described entirely here (kinds pcloud, dropbox, koofr, nextcloud, owncloud,
+# megasync, onedrive, insync, syncthing and maestral take their defaults from deskcheck):
+# [[cloud]]
+# name = "Nextcloud at work"
+# kind = "nextcloud"
+# folder = "~/Work"
+# conflicts = ["*(conflicted copy*"]
+
+# A backup and the trace it leaves: a file, a folder (its newest entry) or a shell pattern, or
+# a command printing the time of the last backup:
+# [[backup]]
+# name = "home to the USB disk"
+# path = "/media/me/Backup/home"
+# max_age_hours = 36
+# critical_age_hours = 96
+
+# A folder kept on purpose: shown among the largest folders with its note, never offered:
+# [[keep]]
+# path = "~/.cache/huge-dataset"
+# note = "the working copy of the dataset"
+
+# A finding known and accepted: it stays visible but changes neither the exit code nor the
+# alerts, unless it grows worse than the level accepted. The key is shown by deskcheck --json:
+# [[ack]]
+# key = "indexer.cloud:*"
+# reason = "the indexer may read the cloud drive"
+# level = "notice"
+# until = 2027-06-30
+
+# Settings for one machine only, under its label (deskcheck --doctor prints it):
+# [machine."0123456789abcdef"]
+# name = "office"
+# [machine."0123456789abcdef".disks]
+# warning_pct = 85

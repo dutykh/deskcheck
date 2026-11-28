@@ -118,7 +118,12 @@ def test_the_printed_settings_read_back_to_the_same_values(tmp_path):
     assert again.values == cfg.values
 
 
-def test_the_example_settings_file_is_valid(tmp_path):
+def test_the_example_settings_file_changes_nothing_and_every_example_in_it_is_valid(tmp_path):
+    import re
     from importlib.resources import files
     example = files("deskcheck").joinpath("config.example.toml").read_text()
-    load(tmp_path, example)
+    assert load(tmp_path, example).values == config.defaults()
+    active = "\n".join(re.sub(r"^# (?=\[|\w+ = )", "", line) for line in example.splitlines())
+    cfg = load(tmp_path, active)
+    assert [c["name"] for c in cfg["cloud"]] == ["Koofr", "Nextcloud at work"]
+    assert cfg.acks[0].key == "indexer.cloud:*"

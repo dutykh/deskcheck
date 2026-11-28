@@ -14,9 +14,9 @@ import argparse
 import os
 import sys
 
-from deskcheck import __version__, config, fmt, machine, render
+from deskcheck import __version__, config, fmt, machine, render, scan
 from deskcheck import run as runmod
-from deskcheck.checks import PREVIOUS, Context, all_checks, guarded, probe_mounts
+from deskcheck.checks import PREVIOUS, Context, all_checks, guarded, prefetch_all, probe_mounts
 from deskcheck.history import History
 from deskcheck.host import Host
 from deskcheck.model import EXIT_USAGE, Level, Report, apply_acks
@@ -101,8 +101,14 @@ def build_context(host: Host, cfg: config.Config, state: State, debug: bool = Fa
     history = History(state, cfg["disks"]["history_days"])
     previous = state.read_json(PREVIOUS, {})
     previous = previous.get("findings", {}) if isinstance(previous, dict) else {}
-    return Context(host=host, cfg=cfg, state=state, mounts=mounts, procs=procs, history=history,
-                   previous=previous if isinstance(previous, dict) else {}, now=now, debug=debug)
+    ctx = Context(host=host, cfg=cfg, state=state, mounts=mounts, procs=procs, history=history,
+                  previous=previous if isinstance(previous, dict) else {}, now=now, debug=debug)
+    survey = scan.load(state) if cfg["scan"]["enabled"] else None
+    if survey:
+        ctx.shared["scan"] = survey
+        ctx.shared["conflicts"] = survey.get("conflicts") or {}
+        ctx.shared["folder_sizes"] = survey.get("folder_sizes") or {}
+    return ctx
 
 
 def build_report(host: Host, cfg: config.Config, state: State, sections: list[str] | None = None,
@@ -111,12 +117,16 @@ def build_report(host: Host, cfg: config.Config, state: State, sections: list[st
     if prober is None:
         prober = Prober(state if state.writable else None, timeout=cfg["general"]["probe_timeout"],
                         proc_root=host.path("proc"))
+    prefetch_all(ctx, sections)
     probe_mounts(ctx, prober)
     chosen = []
     for ident, title, function in all_checks():
         if sections and ident not in sections:
             continue
         chosen.append(guarded(ident, title, function, ctx))
+    for job in ctx.pending.values():
+        job.result()  # a program started in advance and not asked for is ended within its limit
+    ctx.pending.clear()
     report = Report(version=__version__, generated=ctx.now, machine=machine.describe(host, cfg.machine_name),
                     sections=chosen, config_file=cfg.file)
     if not state.writable:
@@ -206,7 +216,6 @@ def _main(argv: list[str] | None) -> int:
         from deskcheck import doctor
         return doctor.run(host, cfg, state, style)
     if args.scan_only:
-        from deskcheck import scan
         return scan.refresh(host, cfg, state, quiet=True)
     if args.clean or args.free:
         from deskcheck import savings
@@ -216,7 +225,6 @@ def _main(argv: list[str] | None) -> int:
             args.free, args.clean = "all", False
         return savings.act(host, cfg, state, style, clean=args.clean, free=args.free, dry_run=args.dry_run)
     if args.scan and not args.no_scan:
-        from deskcheck import scan
         if not args.quiet and not args.json:
             sys.stderr.write("deskcheck: surveying the folders (this may take a few minutes)...\n")
         scan.refresh(host, cfg, state, quiet=True, wait=600)
@@ -236,7 +244,6 @@ def _main(argv: list[str] | None) -> int:
         from deskcheck import alerts
         alerts.notify(report, cfg, state, host)
     if not args.no_scan and not args.scan:
-        from deskcheck import scan
         scan.maybe_background(host, cfg, state, interactive=sys.stdout.isatty() and not args.quiet)
     return report.exit_code
 

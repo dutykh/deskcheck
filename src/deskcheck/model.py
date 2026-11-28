@@ -96,7 +96,8 @@ class Row:
 
     ``level`` is None for a line of plain information. ``more`` holds the lines printed below
     it, indented under the text. ``key`` names the finding the line stands for, so that a line
-    whose finding the settings accept is shown as known.
+    whose finding the settings accept is shown as known. ``tag`` replaces the level word in the
+    first column (the kind of a space item: safe, password, review, kept).
     """
 
     level: Level | None
@@ -104,6 +105,7 @@ class Row:
     text: str
     more: list[str] = field(default_factory=list)
     key: str = ""
+    tag: str = ""
 
 
 @dataclass

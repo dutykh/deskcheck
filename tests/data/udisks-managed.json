@@ -1,0 +1,1067 @@
+{
+ "type": "a{oa{sa{sv}}}",
+ "data": [
+  {
+   "/org/freedesktop/UDisks2/block_devices/nvme0n1p2": {
+    "org.freedesktop.UDisks2.Filesystem": {
+     "MountPoints": {
+      "type": "aay",
+      "data": [
+       [
+        47,
+        0
+       ]
+      ]
+     },
+     "Size": {
+      "type": "t",
+      "data": 999074824192
+     }
+    },
+    "org.freedesktop.UDisks2.Partition": {
+     "Number": {
+      "type": "u",
+      "data": 2
+     },
+     "Type": {
+      "type": "s",
+      "data": "00000000-0000-0000-0000-000000000000"
+     },
+     "Flags": {
+      "type": "t",
+      "data": 0
+     },
+     "Offset": {
+      "type": "t",
+      "data": 1128267776
+     },
+     "Size": {
+      "type": "t",
+      "data": 999074824192
+     },
+     "Name": {
+      "type": "s",
+      "data": ""
+     },
+     "UUID": {
+      "type": "s",
+      "data": ""
+     },
+     "Table": {
+      "type": "o",
+      "data": "/org/freedesktop/UDisks2/block_devices/nvme0n1"
+     },
+     "IsContainer": {
+      "type": "b",
+      "data": false
+     },
+     "IsContained": {
+      "type": "b",
+      "data": false
+     }
+    },
+    "org.freedesktop.UDisks2.Block": {
+     "Device": {
+      "type": "ay",
+      "data": [
+       47,
+       100,
+       101,
+       118,
+       47,
+       110,
+       118,
+       109,
+       101,
+       48,
+       110,
+       49,
+       112,
+       50,
+       0
+      ]
+     },
+     "PreferredDevice": {
+      "type": "ay",
+      "data": [
+       47,
+       100,
+       101,
+       118,
+       47,
+       110,
+       118,
+       109,
+       101,
+       48,
+       110,
+       49,
+       112,
+       50,
+       0
+      ]
+     },
+     "Symlinks": {
+      "type": "aay",
+      "data": []
+     },
+     "DeviceNumber": {
+      "type": "t",
+      "data": 66306
+     },
+     "Id": {
+      "type": "s",
+      "data": "by-id-nvme-Samsung_SSD_9100_PRO_1TB_S0000000000000X-part2"
+     },
+     "Size": {
+      "type": "t",
+      "data": 999074824192
+     },
+     "ReadOnly": {
+      "type": "b",
+      "data": false
+     },
+     "Drive": {
+      "type": "o",
+      "data": "/org/freedesktop/UDisks2/drives/Samsung_SSD_9100_PRO_1TB_S0000000000000X"
+     },
+     "MDRaid": {
+      "type": "o",
+      "data": "/"
+     },
+     "MDRaidMember": {
+      "type": "o",
+      "data": "/"
+     },
+     "IdUsage": {
+      "type": "s",
+      "data": "filesystem"
+     },
+     "IdType": {
+      "type": "s",
+      "data": "ext4"
+     },
+     "IdVersion": {
+      "type": "s",
+      "data": "1.0"
+     },
+     "IdLabel": {
+      "type": "s",
+      "data": ""
+     },
+     "IdUUID": {
+      "type": "s",
+      "data": ""
+     },
+     "Configuration": {
+      "type": "a(sa{sv})",
+      "data": []
+     },
+     "CryptoBackingDevice": {
+      "type": "o",
+      "data": "/"
+     },
+     "HintPartitionable": {
+      "type": "b",
+      "data": true
+     },
+     "HintSystem": {
+      "type": "b",
+      "data": true
+     },
+     "HintIgnore": {
+      "type": "b",
+      "data": false
+     },
+     "HintAuto": {
+      "type": "b",
+      "data": false
+     },
+     "HintName": {
+      "type": "s",
+      "data": ""
+     },
+     "HintIconName": {
+      "type": "s",
+      "data": ""
+     },
+     "HintSymbolicIconName": {
+      "type": "s",
+      "data": ""
+     },
+     "UserspaceMountOptions": {
+      "type": "as",
+      "data": []
+     }
+    }
+   },
+   "/org/freedesktop/UDisks2/block_devices/nvme0n1": {
+    "org.freedesktop.UDisks2.NVMe.Namespace": {
+     "NSID": {
+      "type": "u",
+      "data": 1
+     },
+     "NGUID": {
+      "type": "s",
+      "data": ""
+     },
+     "EUI64": {
+      "type": "s",
+      "data": "002538a65140f5f5"
+     },
+     "UUID": {
+      "type": "s",
+      "data": ""
+     },
+     "WWN": {
+      "type": "s",
+      "data": ""
+     },
+     "LBAFormats": {
+      "type": "a(qqy)",
+      "data": [
+       [
+        512,
+        0,
+        1
+       ]
+      ]
+     },
+     "FormattedLBASize": {
+      "type": "(qqy)",
+      "data": [
+       512,
+       0,
+       1
+      ]
+     },
+     "NamespaceSize": {
+      "type": "t",
+      "data": 1953525168
+     },
+     "NamespaceCapacity": {
+      "type": "t",
+      "data": 1953525168
+     },
+     "NamespaceUtilization": {
+      "type": "t",
+      "data": 1350823304
+     },
+     "FormatPercentRemaining": {
+      "type": "i",
+      "data": 0
+     }
+    },
+    "org.freedesktop.UDisks2.PartitionTable": {
+     "Partitions": {
+      "type": "ao",
+      "data": [
+       "/org/freedesktop/UDisks2/block_devices/nvme0n1p1",
+       "/org/freedesktop/UDisks2/block_devices/nvme0n1p2"
+      ]
+     },
+     "Type": {
+      "type": "s",
+      "data": "gpt"
+     }
+    },
+    "org.freedesktop.UDisks2.Block": {
+     "Device": {
+      "type": "ay",
+      "data": [
+       47,
+       100,
+       101,
+       118,
+       47,
+       110,
+       118,
+       109,
+       101,
+       48,
+       110,
+       49,
+       0
+      ]
+     },
+     "PreferredDevice": {
+      "type": "ay",
+      "data": [
+       47,
+       100,
+       101,
+       118,
+       47,
+       110,
+       118,
+       109,
+       101,
+       48,
+       110,
+       49,
+       0
+      ]
+     },
+     "Symlinks": {
+      "type": "aay",
+      "data": []
+     },
+     "DeviceNumber": {
+      "type": "t",
+      "data": 66304
+     },
+     "Id": {
+      "type": "s",
+      "data": "by-id-nvme-Samsung_SSD_9100_PRO_1TB_S0000000000000X"
+     },
+     "Size": {
+      "type": "t",
+      "data": 1000204886016
+     },
+     "ReadOnly": {
+      "type": "b",
+      "data": false
+     },
+     "Drive": {
+      "type": "o",
+      "data": "/org/freedesktop/UDisks2/drives/Samsung_SSD_9100_PRO_1TB_S0000000000000X"
+     },
+     "MDRaid": {
+      "type": "o",
+      "data": "/"
+     },
+     "MDRaidMember": {
+      "type": "o",
+      "data": "/"
+     },
+     "IdUsage": {
+      "type": "s",
+      "data": ""
+     },
+     "IdType": {
+      "type": "s",
+      "data": ""
+     },
+     "IdVersion": {
+      "type": "s",
+      "data": ""
+     },
+     "IdLabel": {
+      "type": "s",
+      "data": ""
+     },
+     "IdUUID": {
+      "type": "s",
+      "data": ""
+     },
+     "Configuration": {
+      "type": "a(sa{sv})",
+      "data": []
+     },
+     "CryptoBackingDevice": {
+      "type": "o",
+      "data": "/"
+     },
+     "HintPartitionable": {
+      "type": "b",
+      "data": true
+     },
+     "HintSystem": {
+      "type": "b",
+      "data": true
+     },
+     "HintIgnore": {
+      "type": "b",
+      "data": false
+     },
+     "HintAuto": {
+      "type": "b",
+      "data": false
+     },
+     "HintName": {
+      "type": "s",
+      "data": ""
+     },
+     "HintIconName": {
+      "type": "s",
+      "data": ""
+     },
+     "HintSymbolicIconName": {
+      "type": "s",
+      "data": ""
+     },
+     "UserspaceMountOptions": {
+      "type": "as",
+      "data": []
+     }
+    }
+   },
+   "/org/freedesktop/UDisks2/block_devices/loop0": {
+    "org.freedesktop.UDisks2.Filesystem": {
+     "MountPoints": {
+      "type": "aay",
+      "data": [
+       [
+        47,
+        115,
+        110,
+        97,
+        112,
+        47,
+        97,
+        110,
+        100,
+        114,
+        111,
+        105,
+        100,
+        45,
+        115,
+        116,
+        117,
+        100,
+        105,
+        111,
+        47,
+        50,
+        53,
+        52,
+        0
+       ]
+      ]
+     },
+     "Size": {
+      "type": "t",
+      "data": 0
+     }
+    },
+    "org.freedesktop.UDisks2.Loop": {
+     "BackingFile": {
+      "type": "ay",
+      "data": [
+       47,
+       118,
+       97,
+       114,
+       47,
+       108,
+       105,
+       98,
+       47,
+       115,
+       110,
+       97,
+       112,
+       100,
+       47,
+       115,
+       110,
+       97,
+       112,
+       115,
+       47,
+       97,
+       110,
+       100,
+       114,
+       111,
+       105,
+       100,
+       45,
+       115,
+       116,
+       117,
+       100,
+       105,
+       111,
+       95,
+       50,
+       53,
+       52,
+       46,
+       115,
+       110,
+       97,
+       112,
+       0
+      ]
+     },
+     "Autoclear": {
+      "type": "b",
+      "data": true
+     },
+     "SetupByUID": {
+      "type": "u",
+      "data": 0
+     }
+    },
+    "org.freedesktop.UDisks2.Block": {
+     "Device": {
+      "type": "ay",
+      "data": [
+       47,
+       100,
+       101,
+       118,
+       47,
+       108,
+       111,
+       111,
+       112,
+       48,
+       0
+      ]
+     },
+     "PreferredDevice": {
+      "type": "ay",
+      "data": [
+       47,
+       100,
+       101,
+       118,
+       47,
+       108,
+       111,
+       111,
+       112,
+       48,
+       0
+      ]
+     },
+     "Symlinks": {
+      "type": "aay",
+      "data": []
+     },
+     "DeviceNumber": {
+      "type": "t",
+      "data": 1792
+     },
+     "Id": {
+      "type": "s",
+      "data": ""
+     },
+     "Size": {
+      "type": "t",
+      "data": 1674870784
+     },
+     "ReadOnly": {
+      "type": "b",
+      "data": true
+     },
+     "Drive": {
+      "type": "o",
+      "data": "/"
+     },
+     "MDRaid": {
+      "type": "o",
+      "data": "/"
+     },
+     "MDRaidMember": {
+      "type": "o",
+      "data": "/"
+     },
+     "IdUsage": {
+      "type": "s",
+      "data": "filesystem"
+     },
+     "IdType": {
+      "type": "s",
+      "data": "squashfs"
+     },
+     "IdVersion": {
+      "type": "s",
+      "data": "4.0"
+     },
+     "IdLabel": {
+      "type": "s",
+      "data": ""
+     },
+     "IdUUID": {
+      "type": "s",
+      "data": ""
+     },
+     "Configuration": {
+      "type": "a(sa{sv})",
+      "data": []
+     },
+     "CryptoBackingDevice": {
+      "type": "o",
+      "data": "/"
+     },
+     "HintPartitionable": {
+      "type": "b",
+      "data": true
+     },
+     "HintSystem": {
+      "type": "b",
+      "data": true
+     },
+     "HintIgnore": {
+      "type": "b",
+      "data": false
+     },
+     "HintAuto": {
+      "type": "b",
+      "data": false
+     },
+     "HintName": {
+      "type": "s",
+      "data": ""
+     },
+     "HintIconName": {
+      "type": "s",
+      "data": ""
+     },
+     "HintSymbolicIconName": {
+      "type": "s",
+      "data": ""
+     },
+     "UserspaceMountOptions": {
+      "type": "as",
+      "data": [
+       "x-gdu.hide",
+       "x-gvfs-hide"
+      ]
+     }
+    }
+   },
+   "/org/freedesktop/UDisks2/drives/Samsung_SSD_9100_PRO_1TB_S0000000000000X": {
+    "org.freedesktop.UDisks2.NVMe.Controller": {
+     "State": {
+      "type": "s",
+      "data": "live"
+     },
+     "ControllerID": {
+      "type": "q",
+      "data": 1
+     },
+     "SubsystemNQN": {
+      "type": "ay",
+      "data": [
+       110,
+       113,
+       110,
+       46,
+       49,
+       57,
+       57,
+       52,
+       45,
+       49,
+       49,
+       46,
+       99,
+       111,
+       109,
+       46,
+       115,
+       97,
+       109,
+       115,
+       117,
+       110,
+       103,
+       58,
+       110,
+       118,
+       109,
+       101,
+       58,
+       57,
+       49,
+       48,
+       48,
+       80,
+       82,
+       79,
+       58,
+       77,
+       46,
+       50,
+       58,
+       83,
+       55,
+       89,
+       68,
+       78,
+       74,
+       48,
+       89,
+       54,
+       48,
+       56,
+       51,
+       56,
+       52,
+       69,
+       0
+      ]
+     },
+     "FGUID": {
+      "type": "s",
+      "data": ""
+     },
+     "NVMeRevision": {
+      "type": "s",
+      "data": "2.0"
+     },
+     "UnallocatedCapacity": {
+      "type": "t",
+      "data": 0
+     },
+     "SmartUpdated": {
+      "type": "t",
+      "data": 1795845994
+     },
+     "SmartCriticalWarning": {
+      "type": "as",
+      "data": []
+     },
+     "SmartPowerOnHours": {
+      "type": "t",
+      "data": 316
+     },
+     "SmartTemperature": {
+      "type": "q",
+      "data": 312
+     },
+     "SmartSelftestStatus": {
+      "type": "s",
+      "data": "success"
+     },
+     "SmartSelftestPercentRemaining": {
+      "type": "i",
+      "data": -1
+     },
+     "SanitizeStatus": {
+      "type": "s",
+      "data": "never_sanitized"
+     },
+     "SanitizePercentRemaining": {
+      "type": "i",
+      "data": -1
+     }
+    },
+    "org.freedesktop.UDisks2.Drive": {
+     "Vendor": {
+      "type": "s",
+      "data": ""
+     },
+     "Model": {
+      "type": "s",
+      "data": "Samsung SSD 9100 PRO 1TB"
+     },
+     "Revision": {
+      "type": "s",
+      "data": "0B2QNXH7"
+     },
+     "Serial": {
+      "type": "s",
+      "data": "S0000000000000X"
+     },
+     "WWN": {
+      "type": "s",
+      "data": ""
+     },
+     "Id": {
+      "type": "s",
+      "data": "Samsung-SSD-9100-PRO-1TB-S0000000000000X"
+     },
+     "Configuration": {
+      "type": "a{sv}",
+      "data": []
+     },
+     "Media": {
+      "type": "s",
+      "data": ""
+     },
+     "MediaCompatibility": {
+      "type": "as",
+      "data": []
+     },
+     "MediaRemovable": {
+      "type": "b",
+      "data": false
+     },
+     "MediaAvailable": {
+      "type": "b",
+      "data": true
+     },
+     "MediaChangeDetected": {
+      "type": "b",
+      "data": true
+     },
+     "Size": {
+      "type": "t",
+      "data": 1000204886016
+     },
+     "TimeDetected": {
+      "type": "t",
+      "data": 1795844194145215
+     },
+     "TimeMediaDetected": {
+      "type": "t",
+      "data": 1795844194145215
+     },
+     "Optical": {
+      "type": "b",
+      "data": false
+     },
+     "OpticalBlank": {
+      "type": "b",
+      "data": false
+     },
+     "OpticalNumTracks": {
+      "type": "u",
+      "data": 0
+     },
+     "OpticalNumAudioTracks": {
+      "type": "u",
+      "data": 0
+     },
+     "OpticalNumDataTracks": {
+      "type": "u",
+      "data": 0
+     },
+     "OpticalNumSessions": {
+      "type": "u",
+      "data": 0
+     },
+     "RotationRate": {
+      "type": "i",
+      "data": 0
+     },
+     "ConnectionBus": {
+      "type": "s",
+      "data": ""
+     },
+     "Seat": {
+      "type": "s",
+      "data": "seat0"
+     },
+     "Removable": {
+      "type": "b",
+      "data": false
+     },
+     "Ejectable": {
+      "type": "b",
+      "data": false
+     },
+     "SortKey": {
+      "type": "s",
+      "data": "00coldplug/00fixed/nvme0"
+     },
+     "CanPowerOff": {
+      "type": "b",
+      "data": false
+     },
+     "SiblingId": {
+      "type": "s",
+      "data": ""
+     }
+    }
+   },
+   "/org/freedesktop/UDisks2/block_devices/nvme0n1p1": {
+    "org.freedesktop.UDisks2.Filesystem": {
+     "MountPoints": {
+      "type": "aay",
+      "data": [
+       [
+        47,
+        98,
+        111,
+        111,
+        116,
+        47,
+        101,
+        102,
+        105,
+        0
+       ]
+      ]
+     },
+     "Size": {
+      "type": "t",
+      "data": 0
+     }
+    },
+    "org.freedesktop.UDisks2.Partition": {
+     "Number": {
+      "type": "u",
+      "data": 1
+     },
+     "Type": {
+      "type": "s",
+      "data": "00000000-0000-0000-0000-000000000000"
+     },
+     "Flags": {
+      "type": "t",
+      "data": 0
+     },
+     "Offset": {
+      "type": "t",
+      "data": 1048576
+     },
+     "Size": {
+      "type": "t",
+      "data": 1127219200
+     },
+     "Name": {
+      "type": "s",
+      "data": ""
+     },
+     "UUID": {
+      "type": "s",
+      "data": ""
+     },
+     "Table": {
+      "type": "o",
+      "data": "/org/freedesktop/UDisks2/block_devices/nvme0n1"
+     },
+     "IsContainer": {
+      "type": "b",
+      "data": false
+     },
+     "IsContained": {
+      "type": "b",
+      "data": false
+     }
+    },
+    "org.freedesktop.UDisks2.Block": {
+     "Device": {
+      "type": "ay",
+      "data": [
+       47,
+       100,
+       101,
+       118,
+       47,
+       110,
+       118,
+       109,
+       101,
+       48,
+       110,
+       49,
+       112,
+       49,
+       0
+      ]
+     },
+     "PreferredDevice": {
+      "type": "ay",
+      "data": [
+       47,
+       100,
+       101,
+       118,
+       47,
+       110,
+       118,
+       109,
+       101,
+       48,
+       110,
+       49,
+       112,
+       49,
+       0
+      ]
+     },
+     "Symlinks": {
+      "type": "aay",
+      "data": []
+     },
+     "DeviceNumber": {
+      "type": "t",
+      "data": 66305
+     },
+     "Id": {
+      "type": "s",
+      "data": "by-id-nvme-Samsung_SSD_9100_PRO_1TB_S0000000000000X-part1"
+     },
+     "Size": {
+      "type": "t",
+      "data": 1127219200
+     },
+     "ReadOnly": {
+      "type": "b",
+      "data": false
+     },
+     "Drive": {
+      "type": "o",
+      "data": "/org/freedesktop/UDisks2/drives/Samsung_SSD_9100_PRO_1TB_S0000000000000X"
+     },
+     "MDRaid": {
+      "type": "o",
+      "data": "/"
+     },
+     "MDRaidMember": {
+      "type": "o",
+      "data": "/"
+     },
+     "IdUsage": {
+      "type": "s",
+      "data": "filesystem"
+     },
+     "IdType": {
+      "type": "s",
+      "data": "vfat"
+     },
+     "IdVersion": {
+      "type": "s",
+      "data": "FAT32"
+     },
+     "IdLabel": {
+      "type": "s",
+      "data": ""
+     },
+     "IdUUID": {
+      "type": "s",
+      "data": ""
+     },
+     "Configuration": {
+      "type": "a(sa{sv})",
+      "data": []
+     },
+     "CryptoBackingDevice": {
+      "type": "o",
+      "data": "/"
+     },
+     "HintPartitionable": {
+      "type": "b",
+      "data": true
+     },
+     "HintSystem": {
+      "type": "b",
+      "data": true
+     },
+     "HintIgnore": {
+      "type": "b",
+      "data": true
+     },
+     "HintAuto": {
+      "type": "b",
+      "data": false
+     },
+     "HintName": {
+      "type": "s",
+      "data": ""
+     },
+     "HintIconName": {
+      "type": "s",
+      "data": ""
+     },
+     "HintSymbolicIconName": {
+      "type": "s",
+      "data": ""
+     },
+     "UserspaceMountOptions": {
+      "type": "as",
+      "data": []
+     }
+    }
+   }
+  }
+ ]
+}

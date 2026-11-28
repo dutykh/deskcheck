@@ -44,6 +44,7 @@ class Context:
     debug: bool = False
     jobs: dict[bytes, tuple[Job, int]] = field(default_factory=dict)
     shared: dict[str, Any] = field(default_factory=dict)
+    pending: dict[tuple, Any] = field(default_factory=dict)
 
     def display(self, path: str | bytes) -> str:
         return fmt.home_path(path, self.host.home)
@@ -79,7 +80,21 @@ class Context:
                            None if warning is None else -warning,
                            None if critical is None else -critical, margin)
 
+    @staticmethod
+    def _key(argv: list[str], kwargs: dict) -> tuple:
+        return tuple(str(a) for a in argv), tuple(sorted((k, repr(v)) for k, v in kwargs.items()))
+
+    def prefetch(self, argv: list[str], timeout: float | None = None, **kwargs) -> None:
+        """Start a program now, so that it runs while the other checks do their work."""
+        key = self._key(argv, kwargs)
+        if key not in self.pending:
+            self.pending[key] = self.host.start(argv, timeout or self.cfg["general"]["command_timeout"], **kwargs)
+
     def run(self, argv: list[str], timeout: float | None = None, **kwargs) -> Result:
+        """The result of a program: the one started in advance when there is one."""
+        job = self.pending.pop(self._key(argv, kwargs), None)
+        if job is not None:
+            return job.result()
         return self.host.run(argv, timeout or self.cfg["general"]["command_timeout"], **kwargs)
 
     def statvfs(self, mount: Mount) -> tuple[dict | None, str]:
@@ -123,6 +138,44 @@ def probe_mounts(ctx: Context, prober: Prober) -> None:
         jobs.append(job)
         ctx.jobs[mount.point] = (job, 0)
     prober.run(jobs)
+
+
+def prefetch_all(ctx: Context, sections: list[str] | None) -> None:
+    """Start at once the programs the chosen checks will ask, so that they run side by side."""
+    import os
+
+    from deskcheck import savings
+    from deskcheck.checks import drives, indexer, system
+
+    def wanted(name: str) -> bool:
+        return sections is None or name in sections
+
+    host, cfg = ctx.host, ctx.cfg
+    if wanted("drives") and cfg["drives"]["enabled"] and host.program("busctl"):
+        ctx.prefetch(drives.MANAGED, 10)
+    if wanted("system"):
+        if host.program("systemctl"):
+            for user in (False, True):
+                ctx.prefetch(system.failed_argv(user), 10)
+        if host.program("timedatectl"):
+            ctx.prefetch(system.CLOCK, 5)
+        checker = host.path("usr", "lib", "update-notifier", "apt-check")
+        if cfg["system"]["updates"] and os.path.exists(checker):
+            ctx.prefetch([checker], 30)
+    if wanted("clouds"):
+        for entry in cfg["cloud"]:
+            if entry["enabled"] and entry["quota_command"]:
+                ctx.prefetch(entry["quota_command"], entry["timeout"] or cfg["clouds"]["timeout"])
+        if cfg["indexer"]["enabled"] and ctx.mounts.of_class("cloud") and ctx.procs.named(*indexer.PROCESSES):
+            for key in ("index-recursive-directories", "ignored-directories"):
+                ctx.prefetch(indexer.gsettings_argv(key), 5)
+    if wanted("space") and cfg["space"]["enabled"]:
+        for argv, timeout, extra in savings.PASSWORD_PROBES:
+            if host.program(argv[0]):
+                if extra:
+                    ctx.prefetch(argv, timeout, extra_env=extra)
+                else:
+                    ctx.prefetch(argv, timeout)
 
 
 def guarded(ident: str, title: str, function: Callable[[Context], Section], ctx: Context) -> Section:
