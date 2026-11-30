@@ -16,8 +16,9 @@ import fnmatch
 import json
 import os
 import re
+import shlex
 
-from deskcheck import fmt
+from deskcheck import fmt, machine
 from deskcheck.model import Level, Row, Section, SummaryLine
 
 
@@ -75,7 +76,14 @@ def failed_units(ctx, user: bool) -> list[str] | None:
         return [str(row.get("unit")) for row in rows if row.get("unit")]
     except (ValueError, AttributeError):
         text = result.text
-        return [line.split()[1] for line in text.splitlines() if line.strip().startswith("●")]
+        out = []
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith(("●", "*")):
+                parts = stripped.split()
+                if len(parts) >= 2:
+                    out.append(parts[1])
+        return out
 
 
 def check(ctx) -> Section:
@@ -85,15 +93,22 @@ def check(ctx) -> Section:
     mem = meminfo(ctx.host)
     total, available = mem.get("MemTotal"), mem.get("MemAvailable")
     if total and available is not None:
-        used = total - available
+        used = max(0, total - available)
         pct = 100.0 * used / total
         data["memory"] = {"total": total, "used": used, "available": available, "used_pct": round(pct, 1)}
         level = ctx.graded("system.memory", pct, cfg["memory_notice_pct"], cfg["memory_warning_pct"], None, 2)
         text = f"{fmt.size(used)} of {fmt.size(total)} in use ({fmt.pct(pct)})"
         if level > Level.OK:
-            section.add("system.memory", level, f"Memory is {fmt.pct(pct)} in use ({fmt.size(available)} left).",
+            top = ctx.procs.top_by("rss_bytes", limit=3)
+            who = fmt.join_words([
+                f"{comm} {fmt.size(rss)}" + (f" ({n} processes)" if n > 1 else "")
+                for comm, rss, n in top
+            ])
+            extra = f"; the most: {who}" if who else ""
+            section.add("system.memory", level,
+                        f"Memory is {fmt.pct(pct)} in use ({fmt.size(available)} left){extra}.",
                         hint="Close what you do not need; the programs using the most are named by 'top -o %MEM'.")
-        section.rows.append(Row(level, "memory", text, key="system.memory"))
+        section.rows.append(Row(level, "memory", text, key="system.memory", meter=(pct, level)))
     disk_swaps = [s for s in swaps(ctx.host) if not s["zram"]]
     zram = [s for s in swaps(ctx.host) if s["zram"]]
     swap_text = "none"
@@ -107,14 +122,21 @@ def check(ctx) -> Section:
             section.add("system.swap", level, f"Swap on disk is {fmt.pct(pct)} in use: memory runs short.")
         data["swap"] = {"size": size, "used": used, "used_pct": round(pct, 1)}
         section.rows.append(Row(level, "swap", swap_text + (f"; zram {fmt.size(sum(s['used'] for s in zram))} "
-                                                             "in use" if zram else ""), key="system.swap"))
+                                                             "in use" if zram else ""),
+                                key="system.swap", meter=(pct, level) if size > 0 else None))
     elif zram:
         swap_text = f"zram {fmt.size(sum(s['used'] for s in zram))} of {fmt.size(sum(s['size'] for s in zram))}"
         section.rows.append(Row(Level.OK, "swap", swap_text))
     loadavg = (ctx.host.read_text("proc", "loadavg", default="") or "").split()
     cores = os.cpu_count() or 1
     if len(loadavg) >= 3:
-        loads = [float(x) for x in loadavg[:3]]
+        try:
+            loads = [float(x) for x in loadavg[:3]]
+        except ValueError:
+            loads = None
+    else:
+        loads = None
+    if loads is not None:
         data["load"] = {"1min": loads[0], "5min": loads[1], "15min": loads[2], "cores": cores}
         level = Level.OK
         per_core = loads[1] / cores
@@ -162,7 +184,7 @@ def _restart(ctx, section, cfg, data) -> None:
         section.add("system.reboot", level, f"An update asks for a restart{what}, since {fmt.when(since, ctx.now)}.",
                     hint="Restart when convenient.")
     else:
-        running = os.uname().release
+        running = machine.kernel_release(ctx.host)
         newest = newest_kernel(ctx.host)
         if newest and newest != running and _version_key(newest) > _version_key(running):
             level = Level.NOTICE
@@ -170,12 +192,13 @@ def _restart(ctx, section, cfg, data) -> None:
             section.add("system.kernel", Level.NOTICE, f"A newer kernel ({newest}) is installed; a restart starts it.")
     data["restart"] = {"required": since is not None, "level": level.lower}
     data["restart_text"] = text
-    section.rows.append(Row(level, "restart", text, key="system.reboot"))
+    section.rows.append(Row(level, "restart", text, key="system.reboot" if since is not None else "system.kernel"))
 
 
 def _units(ctx, section, cfg, data) -> None:
     ignored = cfg["ignore_units"]
     found = {}
+    unit_keys = []
     for user in (False, True):
         units = failed_units(ctx, user)
         if units is None:
@@ -186,8 +209,10 @@ def _units(ctx, section, cfg, data) -> None:
                 continue
             level = Level.NOTICE if user else Level.WARNING
             where = "of your user " if user else ""
-            command = f"systemctl {'--user ' if user else ''}status {unit}"
-            section.add(f"system.unit:{unit}", level, f"The service {where}{unit} has failed.",
+            command = f"systemctl {'--user ' if user else ''}status {shlex.quote(unit)}"
+            ukey = f"system.unit:{unit}"
+            unit_keys.append(ukey)
+            section.add(ukey, level, f"The service {where}{unit} has failed.",
                         hint="Its last lines of log say why.", command=command)
     if not found:
         data["units_text"] = "systemctl did not answer"
@@ -202,7 +227,7 @@ def _units(ctx, section, cfg, data) -> None:
         text += f" ({len(known)} known and ignored)"
     data["units_text"] = text
     level = max((f.level for f in section.findings if f.key.startswith("system.unit:")), default=Level.OK)
-    section.rows.append(Row(level, "services", text))
+    section.rows.append(Row(level, "services", text, keys=tuple(unit_keys)))
 
 
 def _clock(ctx, section, data) -> None:
@@ -224,6 +249,8 @@ def _updates(ctx, section, data) -> None:
     if not os.path.exists(checker):
         return
     result = ctx.run([checker], timeout=30)
+    if not result.ok:
+        return
     match = re.search(r"(\d+);(\d+)", result.errtext + result.text)
     if not match:
         return

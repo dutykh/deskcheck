@@ -29,7 +29,7 @@ GROUPS = {
 
 def _group(chip: str) -> str:
     for group, chips in GROUPS.items():
-        if any(chip == c or chip.startswith(c + "_") or chip.startswith(c) for c in chips):
+        if any(chip == c or chip.startswith((c + "_", c + "-")) for c in chips):
             return group
     return "board"
 
@@ -89,13 +89,23 @@ def sensors(ctx) -> Section:
         summary.state, summary.text = "n/a", "no temperature sensor readable"
         return section
     hottest: dict[str, dict] = {}
+    group_levels: dict[str, Level] = {}
+    by_sensor: dict[str, dict] = {}
     for reading in readings:
         group = reading["group"]
         if group not in hottest or reading["celsius"] > hottest[group]["celsius"]:
             hottest[group] = reading
         if group == "drive":
             continue
-        key = f"sensors.temperature:{reading['chip']}/{reading['label']}"
+        sensor_id = f"{reading['chip']}/{reading['label']}"
+        # Identical chips (such as two DDR5 memory DIMMs both named spd5118/temp1) share one key;
+        # keep the hottest reading so each key produces at most one finding.
+        prev = by_sensor.get(sensor_id)
+        if prev is None or reading["celsius"] > prev["celsius"]:
+            by_sensor[sensor_id] = reading
+    for sensor_id, reading in by_sensor.items():
+        group = reading["group"]
+        key = f"sensors.temperature:{sensor_id}"
         value = reading["celsius"]
         crit = reading.get("crit")
         margin = cfg["margin_c"]
@@ -109,18 +119,22 @@ def sensors(ctx) -> Section:
         else:
             level = ctx.graded(key, value, None, cfg["fallback_warning_c"], None, margin=2)
             limit_text = f"deskcheck warns from {cfg['fallback_warning_c']:.0f} °C for a sensor without limits"
+        group_levels[group] = max(group_levels.get(group, Level.OK), level)
         if level > Level.OK:
-            section.add(key, level, f"The {group} sensor {reading['chip']}/{reading['label']} reads "
+            section.add(key, level, f"The {group} sensor {sensor_id} reads "
                         f"{value:.0f} °C; {limit_text}.",
                         hint="Check the fans and the air flow, and what is running.")
     order = ["processor", "graphics", "drive", "memory", "board", "network"]
     parts = []
+    grid = []
     for group in order:
         if group in hottest:
             reading = hottest[group]
             parts.append(f"{group} {reading['celsius']:.0f} °C")
+            grid.append((group, reading["celsius"], reading.get("crit"), group_levels.get(group, Level.OK)))
     level = max((f.level for f in section.findings), default=Level.OK)
-    section.rows.append(Row(level, "highest", ", ".join(parts)))
+    section.rows.append(Row(level, "highest", ", ".join(parts), keys=tuple(f.key for f in section.findings),
+                            extra={"sensor_grid": grid}))
     summary.text = ", ".join(parts)
     return section
 
@@ -144,14 +158,18 @@ def read_batteries(host) -> list[dict]:
             return host.read_text("sys", "class", "power_supply", name, field, default=None)
         if (get("type") or "").strip() != "Battery" or (get("scope") or "").strip() == "Device":
             continue
-        full = _int(get("energy_full")) or _int(get("charge_full"))
-        design = _int(get("energy_full_design")) or _int(get("charge_full_design"))
+        full, design = _int(get("energy_full")), _int(get("energy_full_design"))
+        if not (full and design and full > 0 and design > 0):
+            full, design = _int(get("charge_full")), _int(get("charge_full_design"))
+        health = round(100.0 * full / design, 1) if (full and design and full > 0 and design > 0) else None
+        if health is not None and not 0 < health <= 150:
+            health = None
         info = {
             "name": name,
             "status": (get("status") or "").strip() or None,
             "capacity_pct": _int(get("capacity")),
             "cycles": _int(get("cycle_count")),
-            "health_pct": round(100.0 * full / design, 1) if full and design else None,
+            "health_pct": health,
             "model": " ".join(p for p in ((get("manufacturer") or "").strip(), (get("model_name") or "").strip()) if p)
                      or None,
         }
@@ -204,8 +222,11 @@ def battery(ctx) -> Section:
                             hint="It still works; a replacement brings the full running time back.")
         if info["cycles"]:
             parts.append(f"{fmt.plural(info['cycles'], 'cycle')}")
-        section.rows.append(Row(level, info["name"], ", ".join(parts), key=f"battery.health:{info['name']}"))
-        section.brief.append(Row(level, info["name"], ", ".join(parts)))
-        texts.append(f"{info['name']} " + ", ".join(parts))
+        text = ", ".join(parts) if parts else "present, no charge details"
+        meter = (float(info["capacity_pct"]), level) if info["capacity_pct"] is not None else None
+        bkey = f"battery.health:{info['name']}"
+        section.rows.append(Row(level, info["name"], text, key=bkey, meter=meter))
+        section.brief.append(Row(level, info["name"], text, key=bkey, meter=meter))
+        texts.append(f"{info['name']} {text}")
     summary.text = "; ".join(texts)
     return section

@@ -23,7 +23,7 @@ import subprocess
 import sys
 import time
 
-from deskcheck import savings
+from deskcheck import fmt, savings
 from deskcheck.mounts import MountTable
 
 SCAN = "scan.json"
@@ -121,8 +121,8 @@ def run_du(groups: dict[int, list[str]], timeout: float) -> tuple[dict[str, int]
 
 def survey(host, cfg, mounts: MountTable, now: float) -> dict:
     scfg = cfg["scan"]
-    roots = [os.path.normpath(os.path.expanduser(r)) for r in (scfg["roots"] or default_roots(host, mounts))]
-    skip = [os.path.normpath(os.path.expanduser(s)) for s in scfg["skip"]]
+    roots = [fmt.expand_home(r, host.home) for r in (scfg["roots"] or default_roots(host, mounts))]
+    skip = [fmt.expand_home(s, host.home) for s in scfg["skip"]]
     groups: dict[int, list[str]] = {}
     loose: list[str] = []
     walked: list[str] = []
@@ -159,7 +159,7 @@ def survey(host, cfg, mounts: MountTable, now: float) -> dict:
         "version": 1, "started": started, "finished": time.time(), "status": status, "roots": roots,
         "dirs": dirs,
     }
-    keep = [os.path.normpath(os.path.expanduser(k["path"])) for k in cfg["keep"]]
+    keep = [fmt.expand_home(k["path"], host.home) for k in cfg["keep"]]
     result["bigfiles"] = big_files(walked, scfg, now, leave_out=keep + skip + [os.path.join(host.home, ".cache")])
     items = [i for i in savings.safe_items(host, mounts.touchable) + savings.review_items(host, mounts.touchable)
              if not savings.under(i.path, keep)]
@@ -172,12 +172,13 @@ def survey(host, cfg, mounts: MountTable, now: float) -> dict:
 def _fill_parents(sizes: dict[str, int], root: str) -> None:
     """Folders between a split root and the parts du measured get the sum of those parts."""
     root = root.rstrip("/") or "/"
+    prefix = "/" if root == "/" else root + "/"
     totals: dict[str, int] = {}
     for path, kib in list(sizes.items()):
-        if not path.startswith(root):
+        if path != root and not path.startswith(prefix):
             continue
         parent = os.path.dirname(path)
-        while parent.startswith(root) and parent not in sizes and len(parent) >= len(root):
+        while (parent == root or parent.startswith(prefix)) and parent not in sizes and len(parent) >= len(root):
             totals[parent] = totals.get(parent, 0) + kib
             if parent == root:
                 break
@@ -230,7 +231,7 @@ def sync_folders(host, cfg, mounts: MountTable) -> dict:
         if entry.get("folder"):
             kind = entry.get("kind") or "generic"
             patterns = entry.get("conflicts") or PRESETS.get(kind, {}).get("conflicts", [])
-            folders[os.path.normpath(os.path.expanduser(entry["folder"]))] = (entry.get("name") or kind, patterns)
+            folders[fmt.expand_home(entry["folder"], host.home)] = (entry.get("name") or kind, patterns)
     sizes, conflicts = {}, {}
     for path, (name, patterns) in folders.items():
         resolved = mounts.touchable(path)
@@ -296,7 +297,11 @@ def refresh(host, cfg, state, quiet: bool = True, wait: float = 0) -> int:
         snapshot = time.strftime("dirs-%Y%m%d.json", time.localtime(now))
         state.write_json(snapshot, {"finished": data["finished"], "dirs": data["dirs"]})
         keep_days = cfg["disks"]["trend_days"] + 1
-        for name in os.listdir(state.path):
+        try:
+            existing = os.listdir(state.path)
+        except OSError:
+            existing = []
+        for name in existing:
             if name.startswith("dirs-") and name.endswith(".json"):
                 with contextlib.suppress(OSError):
                     if now - os.stat(state.file(name)).st_mtime > keep_days * 86400:
@@ -319,8 +324,11 @@ def maybe_background(host, cfg, state, interactive: bool) -> bool:
     with state.lock(LOCK, wait=0) as got:
         if not got:
             return False
+    argv = [sys.executable, "-P", "-m", "deskcheck", "--scan-only", "--quiet"]
+    if cfg.file:
+        argv.extend(["--config", cfg.file])
     try:
-        subprocess.Popen([sys.executable, "-P", "-m", "deskcheck", "--scan-only", "--quiet"],
+        subprocess.Popen(argv,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          cwd="/", start_new_session=True, close_fds=True, env=dict(host.env))
     except OSError:
@@ -331,7 +339,11 @@ def maybe_background(host, cfg, state, interactive: bool) -> bool:
 def snapshot_before(state, now: float, days: float) -> dict | None:
     """The oldest snapshot of the folders within the last days, today's left out."""
     today = time.strftime("dirs-%Y%m%d.json", time.localtime(now))
-    names = sorted(n for n in os.listdir(state.path) if n.startswith("dirs-") and n.endswith(".json") and n != today)
+    try:
+        entries = os.listdir(state.path)
+    except OSError:
+        return None
+    names = sorted(n for n in entries if n.startswith("dirs-") and n.endswith(".json") and n != today)
     for name in names:
         data = state.read_json(name, None)
         if isinstance(data, dict) and now - float(data.get("finished") or 0) <= days * 86400:

@@ -20,7 +20,7 @@ GIB = 1 << 30
 
 
 def _kept(ctx) -> list[tuple[str, str]]:
-    return [(os.path.normpath(os.path.expanduser(k["path"])), k["note"]) for k in ctx.cfg["keep"]]
+    return [(fmt.expand_home(k["path"], ctx.host.home), k["note"]) for k in ctx.cfg["keep"]]
 
 
 def check(ctx) -> Section:
@@ -50,6 +50,7 @@ def check(ctx) -> Section:
     shown.sort(key=lambda i: (order[i.kind], -(i.size or 0)))
     safe_total = sum(i.size or 0 for i in shown if i.kind == "safe")
     password_total = sum(i.size or 0 for i in shown if i.kind == "password")
+    review_total = sum(i.size or 0 for i in shown if i.kind == "review")
     for item in shown:
         size = "?" if item.size is None else fmt.size(item.size) + ("" if item.complete else " or more")
         more = []
@@ -61,19 +62,28 @@ def check(ctx) -> Section:
                 more.append(f"$ {item.command}")
         if item.note:
             more.append(item.note)
-        section.rows.append(Row(None, size, text, more, tag=item.kind))
-    for path, note in _kept(ctx):
-        size = ((survey or {}).get("dirs") or {}).get(path)
-        if size is not None:
-            section.rows.append(Row(None, fmt.size(size * 1024), ctx.display(path) + (f": {note}" if note else ""),
-                                    tag="kept"))
+        section.rows.append(Row(None, size, text, more, tag=item.kind, align_label="right", group=item.kind))
     downloads = savings.old_downloads(ctx.host.home, cfg["downloads_days"], cfg["downloads_min_mib"], ctx.now,
                                       where=where)
     if downloads:
         total = sum(d["size"] for d in downloads)
+        review_total += total
         section.rows.append(Row(None, fmt.size(total), f"large downloads older than {cfg['downloads_days']:g} days",
                                 [f"{fmt.size(d['size'])}  {ctx.display(d['path'])}" for d in downloads],
-                                tag="review"))
+                                tag="review", align_label="right", group="review"))
+    for path, note in _kept(ctx):
+        size = ((survey or {}).get("dirs") or {}).get(path)
+        if size is not None:
+            section.rows.append(Row(None, fmt.size(size * 1024), ctx.display(path) + (f": {note}" if note else ""),
+                                    tag="kept", align_label="right", group="kept"))
+    totals = []
+    if safe_total:
+        totals.append(f"{fmt.size(safe_total)} safe")
+    if password_total:
+        totals.append(f"{fmt.size(password_total)} password")
+    if review_total:
+        totals.append(f"{fmt.size(review_total)} review")
+    section.meta = " · ".join(totals)
     level = Level.OK
     if safe_total >= cfg["notice_gib"] * GIB:
         level = Level.NOTICE
@@ -94,7 +104,7 @@ def check(ctx) -> Section:
             brief += ": deskcheck --free all"
         if password_total:
             brief += f"; {fmt.size(password_total)} more with your password (deskcheck --clean)"
-        section.brief.append(Row(level, "", brief))
+        section.brief.append(Row(level, "reclaimable", brief, key="space.reclaimable"))
     if not survey:
         section.notes.append("sizes measured quickly; the survey of the folders gives the exact ones")
     return section
@@ -114,43 +124,51 @@ def folders(ctx) -> Section:
         section.notes.append("no survey of the folders yet: deskcheck --scan runs one now "
                              "(a quiet one also starts by itself after a report in a terminal)")
         return section
+    finished = survey.get("finished")
     age = scan.age_hours(survey, ctx.now)
     dirs = {path: kib * 1024 for path, kib in (survey.get("dirs") or {}).items()}
     minimum = cfg["top_min_mib"] * MIB
     kept = dict(_kept(ctx))
     roots = tuple(survey.get("roots") or ())
     chosen = select(dirs, minimum, cfg["top"], roots)
-    section.notes.append(f"survey of {fmt.when(survey['finished'], ctx.now)}"
-                         + ("" if survey.get("status") == "complete" else f" ({survey.get('status')})")
-                         + (f"; {fmt.duration(age * 3600)} old" if age and age >= 1 else ""))
+    when_text = fmt.when(float(finished), ctx.now) if finished else "unknown time"
+    section.meta = (f"survey of {when_text}"
+                    + ("" if survey.get("status") == "complete" else f" ({survey.get('status')})")
+                    + (f" · {fmt.duration(age * 3600)} old" if age and age >= 1 else ""))
     largest = []
+    max_size = max((s for _p, s in chosen), default=0.0)
     for path, size in chosen:
         note = next((n or "kept on purpose" for k, n in kept.items() if savings.under(path, [k])), None)
         text = ctx.display(path) + (f"  (kept: {note})" if note else "")
-        section.rows.append(Row(None, fmt.size(size), text, tag="largest"))
+        share = 100.0 * size / max_size if max_size > 0 else 0.0
+        section.rows.append(Row(None, fmt.size(size), text, tag="largest", align_label="right", group="largest",
+                                meter=(share, None), extra={"kept": bool(note)}))
         largest.append({"path": ctx.display(path), "bytes": size, "kept": note})
-    before = scan.snapshot_before(ctx.state, ctx.now, ctx.cfg["disks"]["trend_days"]) if ctx.state.writable else None
+    before = scan.snapshot_before(ctx.state, ctx.now, ctx.cfg["disks"]["trend_days"])
     growth = []
-    if before:
+    if before and before.get("finished"):
         old = {p: kib * 1024 for p, kib in (before.get("dirs") or {}).items()}
         changes = {p: size - old[p] for p, size in dirs.items() if p in old and size > old[p]}
-        since = fmt.when(before["finished"], ctx.now)
+        since = fmt.when(float(before["finished"]), ctx.now)
         for path, change in select(changes, 256 * MIB, 5, roots):
-            section.rows.append(Row(None, "+" + fmt.size(change), f"{ctx.display(path)} since {since}", tag="grew"))
+            section.rows.append(Row(None, "+" + fmt.size(change), f"{ctx.display(path)} since {since}",
+                                    tag="grew", align_label="right", group="grew"))
             growth.append({"path": ctx.display(path), "bytes": change, "since": before["finished"]})
         fresh = [(p, s) for p, s in dirs.items() if p not in old and os.path.dirname(p) in old and s >= minimum]
         for path, size in sorted(fresh, key=lambda x: -x[1])[:3]:
-            section.rows.append(Row(None, fmt.size(size), f"{ctx.display(path)} (new since {since})", tag="new"))
+            section.rows.append(Row(None, fmt.size(size), f"{ctx.display(path)} (new since {since})",
+                                    tag="new", align_label="right", group="new"))
     for item in survey.get("bigfiles") or []:
         section.rows.append(Row(None, fmt.size(item["size"]), f"{ctx.display(item['path'])}, untouched since "
-                                f"{fmt.when(item['mtime'], ctx.now)}", tag="old file"))
-    section.data = {"survey": {"finished": survey.get("finished"), "status": survey.get("status"),
+                                f"{fmt.when(item['mtime'], ctx.now)}",
+                                tag="old file", align_label="right", group="old file"))
+    section.data = {"survey": {"finished": finished, "status": survey.get("status"),
                                "roots": [ctx.display(r) for r in survey.get("roots") or []]},
                     "largest": largest, "grew": growth,
                     "old_files": [{"path": ctx.display(i["path"]), "bytes": i["size"], "mtime": i["mtime"]}
                                   for i in survey.get("bigfiles") or []]}
     summary.text = (f"largest {ctx.display(chosen[0][0])} {fmt.size(chosen[0][1])}" if chosen else "nothing large") \
-        + f"; survey of {fmt.when(survey['finished'], ctx.now)}"
+        + f"; survey of {when_text}"
     return section
 
 

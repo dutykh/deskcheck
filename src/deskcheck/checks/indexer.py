@@ -27,7 +27,7 @@ _QUOTED = re.compile(r"'((?:[^'\\]|\\.)*)'")
 
 def parse_strings(text: str) -> list[str]:
     """The strings of a GVariant array as gsettings prints it: ['a', 'b'] or @as []."""
-    return [item.replace("\\'", "'").replace("\\\\", "\\") for item in _QUOTED.findall(text or "")]
+    return [re.sub(r"\\(.)", r"\1", item) for item in _QUOTED.findall(text or "")]
 
 
 def user_dirs(home: str) -> dict[str, str]:
@@ -116,16 +116,21 @@ def inspect(ctx, section, cloud_mounts) -> dict | None:
     ignored = parse_strings(ignored_text)
     seen = {"running": True, "roots": [ctx.display(r) for r in roots], "ignored": ignored, "drives": []}
     errors = errors_recorded(ctx.host.home)
+    exposed = []
     for mount in cloud_mounts:
         path = mount.path
         under = [root for root in roots if path == root or path.startswith(root.rstrip("/") + "/")]
         if not under or all(excluded(path, root, ignored) for root in under):
             continue
+        name = os.path.basename(path.rstrip("/"))
+        if not name:
+            continue
+        exposed.append((mount, name))
+    all_names = list(dict.fromkeys(ignored + [name for _m, name in exposed]))
+    listing = "[" + ", ".join("'" + item.replace("\\", "\\\\").replace("'", "\\'") + "'" for item in all_names) + "]"
+    for mount, name in exposed:
         display = ctx.display(mount.point)
         watches = sum(p.watch_devs.get(mount.kernel_dev, 0) for p in indexers)
-        name = os.path.basename(path.rstrip("/"))
-        wanted = ignored + [name]
-        listing = "[" + ", ".join("'" + item.replace("\\", "\\\\").replace("'", "\\'") + "'" for item in wanted) + "]"
         evidence = []
         if watches:
             evidence.append(f"it holds {watches:,} file watches on it")

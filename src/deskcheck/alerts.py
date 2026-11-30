@@ -16,6 +16,7 @@ standard input.
 
 from __future__ import annotations
 
+import re
 import sys
 
 from deskcheck import fmt
@@ -33,14 +34,30 @@ def current(report: Report, min_level: Level) -> dict[str, int]:
     return {f.key: int(f.level) for f in report.findings if not f.acknowledged and f.level >= min_level}
 
 
+def _told_map(raw) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for k, v in raw.items():
+        try:
+            out[str(k)] = int(v)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def decide(now: float, problems: dict[str, int], memory: dict, repeat_hours: float,
            recovery: bool) -> tuple[str | None, list[str]]:
     """What to send (alert, reminder, all-clear or nothing) and the keys that are new."""
-    told = {k: int(v) for k, v in (memory.get("told") or {}).items()}
+    told = _told_map(memory.get("told"))
     new = sorted(k for k, level in problems.items() if k not in told or level > told[k])
     if new:
         return "alert", new
-    if problems and now - float(memory.get("sent") or 0) >= repeat_hours * 3600 - 900:
+    try:
+        last_sent = float(memory.get("sent") or 0)
+    except (TypeError, ValueError):
+        last_sent = 0.0
+    if problems and now - last_sent >= repeat_hours * 3600 - 900:
         return "reminder", []
     if not problems and told and memory.get("alerted") and recovery:
         return "all-clear", []
@@ -99,12 +116,8 @@ def argv_for(cfg, subject: str, body: str, level: Level, kind: str, report: Repo
     if preset == "command":
         values = {"subject": subject, "level": level.lower, "kind": kind, "machine": machine_name(report),
                   "label": report.machine.get("label") or "", "body": body}
-        out = []
-        for word in cfg["notify"]["command"]:
-            for name, value in values.items():
-                word = word.replace("{" + name + "}", value)
-            out.append(word)
-        return out
+        pattern = re.compile(r"\{(" + "|".join(re.escape(name) for name in values) + r")\}")
+        return [pattern.sub(lambda m: values[m.group(1)], word) for word in cfg["notify"]["command"]]
     return None
 
 
@@ -139,7 +152,7 @@ def notify(report: Report, cfg, state, host) -> bool:
                              "so nothing is sent; it would repeat at every run\n")
             return False
         ran = {section.id for section in report.sections} | {section_of(f.key) for f in report.findings}
-        told_all = {k: int(v) for k, v in (memory.get("told") or {}).items()}
+        told_all = _told_map(memory.get("told"))
         # Problems of sections that did not run this time stay as they were remembered.
         elsewhere = {k: v for k, v in told_all.items() if section_of(k) not in ran}
         problems = current(report, Level.parse(cfg["notify"]["min_level"]))

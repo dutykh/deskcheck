@@ -105,3 +105,31 @@ def test_the_record_of_a_stuck_probe_is_dropped_once_its_process_has_gone(tmp_pa
     Prober(state, timeout=5).run([job])
     assert job.answer(0) is not None
     assert state.read_json("stuck.json", {}) == {}
+
+
+def test_newest_probe_tolerates_a_broken_symlink_among_valid_files(tmp_path):
+    good = tmp_path / "backup-2026.tar"
+    good.write_text("ok")
+    os.utime(good, (1_795_000_000, 1_795_000_000))
+    (tmp_path / "backup-broken.tar").symlink_to(tmp_path / "missing-target")
+    job = Job(tag="b", op="newest", paths=[os.fsencode(str(tmp_path / "backup-*.tar"))])
+    Prober(None, timeout=5).run([job])
+    answer = job.answer(0)
+    assert answer is not None and answer["mtime"] == 1_795_000_000 and answer["path"] == str(good)
+
+
+def test_find_program_rejects_directories_and_unsafe_paths(tmp_path, monkeypatch):
+    assert run.find_program(str(tmp_path)) is None
+    script = tmp_path / "tool"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o755)
+    assert run.find_program(str(script)) == str(script)
+    monkeypatch.setattr(run, "UNSAFE_PREFIXES", [str(tmp_path)])
+    assert run.find_program(str(script)) is None
+
+
+def test_state_write_bytes_returns_false_when_mkstemp_fails(tmp_path, monkeypatch):
+    state = State(tmp_path / "state")
+    state.ensure()
+    monkeypatch.setattr("tempfile.mkstemp", lambda **kw: (_ for _ in ()).throw(OSError(28, "No space left")))
+    assert state.write_bytes("alerts.json", b"{}") is False

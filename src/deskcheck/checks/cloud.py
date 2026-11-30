@@ -20,14 +20,17 @@ import copy
 import fnmatch
 import json
 import os
+import re
 
 from deskcheck import fmt
 from deskcheck.checks import dropbox, indexer, pcloud
-from deskcheck.checks.disks import measure, silence_finding
-from deskcheck.history import fill_level, fit
+from deskcheck.checks.disks import measure, silence_finding, trend_json
+from deskcheck.history import fit
 from deskcheck.model import Level, Row, Section, SummaryLine
 from deskcheck.mounts import connection_started
 from deskcheck.savings import tree_size
+
+_DISABLED_AUTOSTART = re.compile(r"^\s*(?:Hidden\s*=\s*true|X-GNOME-Autostart-enabled\s*=\s*false)\s*$", re.I | re.M)
 
 PRESETS: dict[str, dict] = {
     "pcloud": {"name": "pCloud", "processes": ["pcloud.bin", "pcloud"], "mount": "~/pCloudDrive",
@@ -67,7 +70,7 @@ def _autostart_names(home: str) -> set[str]:
                 text = handle.read(8192)
         except OSError:
             continue
-        if "Hidden=true" in text or "X-GNOME-Autostart-enabled=false" in text:
+        if _DISABLED_AUTOSTART.search(text):
             continue
         out.add(name[: -len(".desktop")].lower())
     return out
@@ -111,7 +114,7 @@ def specs(ctx) -> list[dict]:
 
 
 def _expand(ctx, path: str) -> str:
-    return os.path.normpath(os.path.expanduser(path.replace("~", ctx.host.home, 1) if path.startswith("~") else path))
+    return fmt.expand_home(path, ctx.host.home)
 
 
 def _command_json(result) -> dict | None:
@@ -180,6 +183,8 @@ def inspect_client(ctx, section, spec, covered) -> dict:
     parts: list[str] = []
     brief: list[str] = []
     level = Level.OK
+    quota_level = Level.OK
+    before_findings = len(section.findings)
     procs = ctx.procs.named(*spec["processes"]) if spec["processes"] else []
     if kind == "dropbox":
         pid = dropbox.running_pid(ctx.host, ctx.procs)
@@ -210,7 +215,11 @@ def inspect_client(ctx, section, spec, covered) -> dict:
             hint = "Its program may have failed to start the drive; restarting it usually helps."
             detail = ""
             if kind == "pcloud":
-                failures = [e for e in pcloud.events(ctx.host.home) if e[1] == "mount"]
+                cutoff = since if since is not None else ctx.now - cfg["log_hours"] * 3600
+                failures = [e for e in pcloud.events(ctx.host.home) if e[1] == "mount" and e[0] >= cutoff]
+                if not failures:
+                    failures = [e for e in pcloud.events(ctx.host.home)
+                                if e[1] == "mount" and e[0] >= ctx.now - cfg["log_hours"] * 3600]
                 if failures:
                     detail = f" Its last attempt to start the drive failed at {fmt.when(failures[-1][0], ctx.now)}."
             if running or spec["found"] == "settings":
@@ -233,7 +242,8 @@ def inspect_client(ctx, section, spec, covered) -> dict:
             if drive_since is not None:
                 info["mount_started"] = drive_since
             if kind == "pcloud" and m["size"] > 0:
-                level = max(level, _quota(ctx, section, name, m["used"], m["size"], parts, brief, info))
+                quota_level = _quota(ctx, section, name, m["used"], m["size"], parts, brief, info)
+                level = max(level, quota_level)
         else:
             silence_finding(section, ctx, mount, status, f"cloud.mount:{display}", display, critical=True)
             level = max(level, section.findings[-1].level)
@@ -279,7 +289,8 @@ def inspect_client(ctx, section, spec, covered) -> dict:
             level = max(level, Level.NOTICE)
             parts.append("plan unknown")
         else:
-            level = max(level, _quota(ctx, section, name, used, total, parts, brief, info))
+            quota_level = _quota(ctx, section, name, used, total, parts, brief, info)
+            level = max(level, quota_level)
     caches = []
     for cache in spec["caches"]:
         folder = _expand(ctx, cache)
@@ -301,8 +312,15 @@ def inspect_client(ctx, section, spec, covered) -> dict:
                         hint="Each is a second version of a file changed in two places; keep the right one.")
             level = max(level, Level.NOTICE)
             parts.append(f"{fmt.plural(count, 'conflicted copy', 'conflicted copies')}")
-    section.rows.append(Row(level, name, "; ".join(parts) if parts else "found", key=f"cloud.running:{name}"))
-    section.brief.append(Row(level, name, ", ".join(brief) if brief else "found"))
+    row_keys = tuple(f.key for f in section.findings[before_findings:]) or (f"cloud.running:{name}",)
+    meter = (info["plan_used_pct"], quota_level) if "plan_used_pct" in info else None
+    extra = {"parts": list(parts)}
+    if meter is not None:
+        extra["plan_meter"] = (info["plan_used_pct"], quota_level,
+                               f"plan {fmt.size(info['plan_used'])} of {fmt.size(info['plan_total'])}")
+    section.rows.append(Row(level, name, "; ".join(parts) if parts else "found", keys=row_keys,
+                            meter=meter if len(parts) == 1 else None, extra=extra))
+    section.brief.append(Row(level, name, ", ".join(brief) if brief else "found", keys=row_keys, meter=meter))
     info["summary"] = f"{name} " + (", ".join(brief) if brief else "found")
     info["level"] = level.lower
     return info
@@ -323,16 +341,20 @@ def _quota(ctx, section, name, used, total, parts, brief, info) -> Level:
     hkey = f"cloud:{name}"
     if ctx.state.writable:
         ctx.history.record([(hkey, name, total, used, max(0.0, total - used))], ctx.now)
+    elif not ctx.history.loaded:
+        ctx.history.load()
     disks = ctx.cfg["disks"]
     trend = fit(ctx.history.series.get(hkey, []), disks["trend_days"], disks["trend_min_hours"],
                 disks["trend_min_growth_gib"] * (1 << 30))
-    info["trend"] = {"state": trend.state, "days_to_full": trend.days_to_full, "slope_bytes_per_day": trend.slope}
+    info["trend"] = trend_json(trend)
     if trend.state == "growing" and trend.days_to_full is not None:
         parts.append(f"growing {fmt.rate(trend.slope)}, full in {fmt.days_phrase(trend.days_to_full)}")
-        fill = fill_level(trend.days_to_full, disks["fill_notice_days"], disks["fill_warning_days"],
-                          disks["fill_critical_days"])
+        fkey = f"cloud.fill:{name}"
+        fill = ctx.graded_low(fkey, trend.days_to_full, disks["fill_notice_days"], disks["fill_warning_days"],
+                              disks["fill_critical_days"], margin=2)
+        info["trend"]["level"] = fill.lower
         if fill > Level.OK:
-            section.add(f"cloud.fill:{name}", fill, f"The plan of {name} will be full in "
+            section.add(fkey, fill, f"The plan of {name} will be full in "
                         f"{fmt.days_phrase(trend.days_to_full)} at the pace of the last "
                         f"{disks['trend_days']:g} days ({fmt.rate(trend.slope)}).")
             level = max(level, fill)
@@ -439,7 +461,7 @@ def inspect_mount(ctx, section, mount) -> dict:
         text = f"{provider} drive does not answer"
         info["mount_answers"] = False
     section.rows.append(Row(level, display, text, key=f"cloud.mount:{display}"))
-    section.brief.append(Row(level, display, text))
+    section.brief.append(Row(level, display, text, key=f"cloud.mount:{display}"))
     info["summary"] = f"{display} {'answers' if level == Level.OK else 'does not answer'}"
     info["level"] = level.lower
     return info
@@ -467,25 +489,32 @@ def inspect_watches(ctx, section) -> dict | None:
                   f"fs.inotify.max_user_watches = {short['watches']}\\n' | sudo tee /etc/sysctl.d/60-inotify.conf "
                   "&& sudo sysctl --system")
     parts = []
+    meters = []
     level = Level.OK
     for kind, used, top, attr in (("instances", instances, max_instances, "instances"),
                                   ("watches", watches, max_watches, "watches")):
         pct = 100.0 * used / top
         key = f"watches.{kind}"
         step = ctx.graded(key, pct, cfg["notice_pct"], cfg["warning_pct"], None, margin=2)
-        heavy = sorted(ctx.procs.procs, key=lambda p: -getattr(p, attr))[:3]
-        users = fmt.join_words([f"{p.comm} {getattr(p, attr):,}" for p in heavy if getattr(p, attr)])
+        heavy = ctx.procs.top_by(attr, limit=3)
+        users = fmt.join_words([
+            f"{comm} {total:,}" + (f" ({n} processes)" if n > 1 else "")
+            for comm, total, n in heavy
+        ])
         word = "watch instances" if kind == "instances" else "file watches"
         parts.append(f"{word} {used:,} of {top:,} ({fmt.pct(pct)})")
+        meters.append((word, pct, step, f"{used:,} of {top:,}"))
         out[f"{kind}_pct"] = round(pct, 1)
         if step > Level.OK:
+            detail = f"; the most: {users}" if users else ""
             section.add(key, step, f"Your programs use {used:,} of the {top:,} {word} the system allows "
-                        f"({fmt.pct(pct)}); the most: {users}.",
+                        f"({fmt.pct(pct)}){detail}.",
                         hint="Sync clients and editors stop noticing changes when they run out; the limit "
                              "can be raised (this needs your password).",
                         command=raise_both)
             level = max(level, step)
-    section.rows.append(Row(level, "file watches", "; ".join(parts), key="watches.instances"))
+    section.rows.append(Row(level, "file watches", "; ".join(parts), keys=("watches.instances", "watches.watches"),
+                            extra={"watch_meters": meters}))
     out["summary"] = "; ".join(parts)
     return out
 

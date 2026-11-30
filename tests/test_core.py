@@ -16,12 +16,33 @@ def test_sizes_are_written_in_binary_units_with_three_digits():
     assert fmt.size(5.6 * 2**30) == "5.6 GiB"
     assert fmt.size(12.34 * 2**40) == "12.3 TiB"
     assert fmt.size(-3 * 2**20) == "-3 MiB"
+    assert fmt.size(1023.9 * 2**30) == "1 TiB"
+    assert fmt.size(float("nan")) == "?"
+    assert fmt.size(float("inf")) == "?"
 
 
 def test_percentages_keep_one_decimal_only_below_ten():
     assert fmt.pct(73.4) == "73 %"
     assert fmt.pct(0.44) == "0.4 %"
     assert fmt.pct(0) == "0 %"
+    assert fmt.pct(float("nan")) == "?"
+
+
+def test_bars_wrapping_and_home_expansion():
+    filled, track = fmt.bar(50.0, width=10)
+    assert len(filled) + len(track) == 10 and filled == "█████" and track == "░░░░░"
+    filled0, track0 = fmt.bar(0.0, width=8)
+    assert filled0 == "" and track0 == "░░░░░░░░"
+    assert fmt.expand_home("~/docs", "/tmp/fakehome") == "/tmp/fakehome/docs"
+    assert fmt.display_width("\x1b[1;32m✓ ok\x1b[0m") == 4
+    assert fmt.wrap_lines("one two three four", 9) == ["one two", "three", "four"]
+
+
+def test_asus_model_name_never_repeats_vendor(machine):
+    machine.write("sys/class/dmi/id/sys_vendor", "ASUSTeK COMPUTER INC.\n")
+    machine.write("sys/class/dmi/id/product_name", "ASUS ZenBook 14\n")
+    from deskcheck import machine as mach
+    assert mach.model(machine.host()) == "ASUS ZenBook 14"
 
 
 def test_durations_and_forecasts_read_as_a_person_would_say_them():

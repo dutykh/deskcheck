@@ -23,6 +23,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from deskcheck import fmt
 from deskcheck.model import Ack, Level
 
 
@@ -309,6 +310,11 @@ def _order_checks(values: dict[str, Any]) -> None:
                               + ", ".join(f"{k} = {values[section][k]:g}" for k in keys))
     if values["battery"]["warning_pct"] > values["battery"]["notice_pct"]:
         raise ConfigError("battery: warning_pct ⩽ notice_pct must hold (a lower health is worse)")
+    load_n = values["system"]["load_notice_per_core"]
+    load_w = values["system"]["load_warning_per_core"]
+    if load_w > 0 and load_n > load_w:
+        raise ConfigError(f"system: load_notice_per_core ⩽ load_warning_per_core must hold, got "
+                          f"load_notice_per_core = {load_n:g}, load_warning_per_core = {load_w:g}")
     for number, entry in enumerate(values["backup"], 1):
         if entry["critical_age_hours"] < entry["max_age_hours"]:
             raise ConfigError(f"backup[{number}]: max_age_hours ⩽ critical_age_hours must hold")
@@ -350,7 +356,7 @@ class Config:
 def config_path(env: Mapping[str, str], home: str) -> tuple[str, bool]:
     """The settings file and whether it was named explicitly (then it must exist)."""
     if env.get("DESKCHECK_CONFIG"):
-        return os.path.expanduser(env["DESKCHECK_CONFIG"]), True
+        return fmt.expand_home(env["DESKCHECK_CONFIG"], home), True
     base = env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
     return os.path.join(base, "deskcheck", "config.toml"), False
 
@@ -358,7 +364,7 @@ def config_path(env: Mapping[str, str], home: str) -> tuple[str, bool]:
 def load(env: Mapping[str, str], home: str, machine_label: str | None,
          explicit: str | None = None, overrides: Mapping[str, Any] | None = None) -> Config:
     values = defaults()
-    path, required = (os.path.expanduser(explicit), True) if explicit else config_path(env, home)
+    path, required = (fmt.expand_home(explicit, home), True) if explicit else config_path(env, home)
     used: str | None = None
     data: dict[str, Any] = {}
     try:
@@ -422,8 +428,16 @@ def _toml_value(value: Any) -> str:
     if isinstance(value, float):
         return str(int(value)) if value.is_integer() else repr(value)
     if isinstance(value, str):
-        escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-        return f'"{escaped}"'
+        parts = []
+        escapes = {"\\": "\\\\", '"': '\\"', "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
+        for ch in value:
+            if ch in escapes:
+                parts.append(escapes[ch])
+            elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+                parts.append(f"\\u{ord(ch):04x}")
+            else:
+                parts.append(ch)
+        return '"' + "".join(parts) + '"'
     if isinstance(value, list):
         return "[" + ", ".join(_toml_value(v) for v in value) + "]"
     if value is None:

@@ -108,9 +108,10 @@ class Row:
     """One line of a section of the text report.
 
     ``level`` is None for a line of plain information. ``more`` holds the lines printed below
-    it, indented under the text. ``key`` names the finding the line stands for, so that a line
-    whose finding the settings accept is shown as known. ``tag`` replaces the level word in the
-    first column (the kind of a space item: safe, password, review, kept).
+    it, indented under the text. ``key`` (and ``keys``) name the findings the line stands for,
+    so that a line whose findings the settings accept is shown as known. ``tag`` replaces the
+    level word in the first column (the kind of a space item: safe, password, review, kept).
+    ``meter`` carries an optional ``(percent, level)`` gauge drawn inline by the text renderer.
     """
 
     level: Level | None
@@ -119,6 +120,16 @@ class Row:
     more: list[str] = field(default_factory=list)
     key: str = ""
     tag: str = ""
+    keys: tuple[str, ...] = ()
+    meter: tuple[float, Level | None] | None = None
+    align_label: str = "left"
+    group: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def all_keys(self) -> tuple[str, ...]:
+        if self.key and self.key not in self.keys:
+            return (self.key, *self.keys)
+        return self.keys
 
 
 @dataclass
@@ -145,6 +156,7 @@ class Section:
     summary: list[SummaryLine] = field(default_factory=list)
     brief: list[Row] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    meta: str = ""
     data: Any = None
 
     def add(self, key: str, level: Level, message: str, hint: str = "", command: str = "") -> Finding:
@@ -195,6 +207,7 @@ class Report:
     sections: list[Section]
     config_file: str | None = None
     notes: list[str] = field(default_factory=list)
+    home: str = ""
 
     @property
     def findings(self) -> list[Finding]:

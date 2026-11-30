@@ -165,11 +165,20 @@ def prefetch_all(ctx: Context, sections: list[str] | None) -> None:
             ctx.prefetch([checker], 30)
     if wanted("clouds"):
         for entry in cfg["cloud"]:
-            if entry["enabled"] and entry["quota_command"]:
-                ctx.prefetch(entry["quota_command"], entry["timeout"] or cfg["clouds"]["timeout"])
+            if not entry["enabled"]:
+                continue
+            timeout = entry["timeout"] or cfg["clouds"]["timeout"]
+            if entry["quota_command"]:
+                ctx.prefetch(entry["quota_command"], timeout)
+            if entry["status_command"]:
+                ctx.prefetch(entry["status_command"], timeout)
         if cfg["indexer"]["enabled"] and ctx.mounts.of_class("cloud") and ctx.procs.named(*indexer.PROCESSES):
             for key in ("index-recursive-directories", "ignored-directories"):
                 ctx.prefetch(indexer.gsettings_argv(key), 5)
+    if wanted("backups"):
+        for item in cfg["backup"]:
+            if not item["path"] and item["command"]:
+                ctx.prefetch(item["command"], cfg["general"]["command_timeout"])
     if wanted("space") and cfg["space"]["enabled"]:
         for argv, timeout, extra in savings.PASSWORD_PROBES:
             if host.program(argv[0]):

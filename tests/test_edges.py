@@ -73,6 +73,27 @@ def test_a_backup_on_a_mount_that_may_hang_is_looked_at_by_a_child_and_a_pattern
     assert backups.local_place(ctx, str(machine.home / "logs" / "*.log")) == str(machine.home / "logs" / "*.log")
 
 
+def test_multiple_remote_backups_are_probed_in_one_parallel_batch(machine, tmp_path, monkeypatch):
+    share = str(tmp_path / "nas")
+    machine.mounts(mount_line(2, "0:90", share, "nfs4", "nas:/export"))
+    batches = []
+
+    def fake_run(self, jobs):
+        batches.append(len(jobs))
+        for job in jobs:
+            job.answers[0] = {"i": 0, "matches": 1, "mtime": machine.clock[0] - 3600, "path": share + "/ok"}
+        return jobs
+
+    monkeypatch.setattr(Prober, "run", fake_run)
+    settings = (f'[[backup]]\nname = "a"\npath = "{share}/a"\n'
+                f'[[backup]]\nname = "b"\npath = "{share}/b"\n'
+                f'[[backup]]\nname = "c"\npath = "{share}/c"\n')
+    ctx = context(machine, settings, prober=StubProber({"/": vfs(900, 300)}))
+    batches.clear()
+    section = backups.check(ctx)
+    assert batches == [3] and section.findings == []
+
+
 def test_a_probe_that_survives_its_kill_is_written_down(tmp_path, monkeypatch):
     from deskcheck.state import State
     state = State(tmp_path / "state")

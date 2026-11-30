@@ -136,17 +136,16 @@ def check(ctx) -> Section:
     candidates = [m for m in candidates if m.fstype != "zfs"]
     candidates += [_pool(name, members) for name, members in pools.items()]
     for mount in candidates:
-        display = ctx.display(mount.point)
+        display = f"pool {mount.source}" if mount.fstype == "zpool" else ctx.display(mount.point)
         if any(fnmatch.fnmatchcase(mount.path, pattern) or fnmatch.fnmatchcase(display, pattern)
                for pattern in ignore):
             continue
         answer, status = _pool_statvfs(ctx, mount) if mount.fstype == "zpool" else ctx.statvfs(mount)
-        if mount.fstype == "zpool":
-            display = f"pool {mount.source}"
         if status != "ok":
-            silence_finding(section, ctx, mount, status, f"disks.answer:{display}", display,
+            akey = f"disks.answer:{display}"
+            silence_finding(section, ctx, mount, status, akey, display,
                             critical=mount.klass == "local")
-            section.rows.append(Row(section.findings[-1].level, display, section.findings[-1].message))
+            section.rows.append(Row(section.findings[-1].level, display, section.findings[-1].message, key=akey))
             measured.append({"mount": display, "fstype": mount.fstype, "class": mount.klass, "answered": False})
             continue
         m = measure(answer)
@@ -157,6 +156,7 @@ def check(ctx) -> Section:
                 "readonly": m["readonly"] or mount.readonly}
         level = Level.OK
         key = f"disks.usage:{display}"
+        row_keys = [key]
         if not info["readonly"] and m["size"] > 0:
             level = ctx.graded(key, m["pct"], cfg["notice_pct"], cfg["warning_pct"], cfg["critical_pct"], margin=2)
             free_gib = m["avail"] / GIB
@@ -176,15 +176,22 @@ def check(ctx) -> Section:
             section.add(key, level, f"{display} is {fmt.pct(m['pct'])} full: {fmt.size(m['avail'])} free "
                         f"of {fmt.size(m['size'])}.",
                         hint="deskcheck --free list shows what can be freed safely." if mount.klass == "local" else "")
+        row_level = level
         if m["inodes_pct"] is not None and not info["readonly"]:
             ikey = f"disks.inodes:{display}"
+            row_keys.append(ikey)
             ilevel = ctx.graded(ikey, m["inodes_pct"], cfg["inode_notice_pct"], cfg["inode_warning_pct"], None, 2)
             if ilevel > Level.OK:
                 section.add(ikey, ilevel, f"{display} has used {fmt.pct(m['inodes_pct'])} of its inodes "
                             "(the number of files it can hold).")
                 text += f"; inodes {fmt.pct(m['inodes_pct'])}"
+                row_level = max(row_level, ilevel)
         label = display + ("" if mount.klass == "local" else f" ({mount.klass})")
-        row = Row(level, label, f"{mount.fstype:<6} {text}")
+        row = Row(row_level, label, f"{mount.fstype:<6} {text}", keys=tuple(row_keys),
+                  meter=(m["pct"], level) if m["size"] > 0 else None,
+                  extra={"fstype": mount.fstype, "used": m["used"], "size": m["size"], "avail": m["avail"],
+                         "pct": m["pct"], "readonly": info["readonly"],
+                         "inodes_text": f"inodes {fmt.pct(m['inodes_pct'])}" if "; inodes " in text else ""})
         section.rows.append(row)
         if mount.klass == "local" and not info["readonly"] and m["size"] >= FORECAST_MIN_SIZE:
             hkey = history_key(ctx.host, mount, uuids)
@@ -204,25 +211,30 @@ def check(ctx) -> Section:
         info["trend"] = trend_json(trend)
         row.more.append(trend_text(trend, cfg))
         if trend.state == "growing" and trend.days_to_full is not None:
-            level = ctx.graded_low(f"disks.fill:{display}", trend.days_to_full, cfg["fill_notice_days"],
+            fkey = f"disks.fill:{display}"
+            level = ctx.graded_low(fkey, trend.days_to_full, cfg["fill_notice_days"],
                                    cfg["fill_warning_days"], cfg["fill_critical_days"], margin=2)
             info["trend"]["level"] = level.lower
             if level > Level.OK:
-                section.add(f"disks.fill:{display}", level,
+                section.add(fkey, level,
                             f"{display} will be full in {fmt.days_phrase(trend.days_to_full)} at the pace of "
                             f"the last {cfg['trend_days']:g} days ({fmt.rate(trend.slope)}).",
                             hint="deskcheck --free list shows what can be freed safely.")
                 row.level = max(row.level or Level.OK, level)
+                row.keys = (*row.keys, fkey)
         else:
             level = Level.OK
         if trend.pace is not None and trend.pace >= 256 * (1 << 20):
             pace_days = avail / trend.pace
             if pace_days < cfg["fill_critical_days"] and level < Level.CRITICAL:
-                section.add(f"disks.burst:{display}", Level.WARNING,
+                bkey = f"disks.burst:{display}"
+                section.add(bkey, Level.WARNING,
                             f"{display} grew by {fmt.size(trend.pace)} in the last 24 hours; at that pace it "
                             f"is full in {fmt.days_phrase(pace_days)}.",
                             hint="deskcheck --scan shows which folders grew.")
+                row.more.append(f"24-hour burst: +{fmt.size(trend.pace)}/day, full in {fmt.days_phrase(pace_days)}")
                 row.level = max(row.level or Level.OK, Level.WARNING)
+                row.keys = (*row.keys, bkey)
     other = []
     for mount in dedupe(ctx.mounts.of_class("network", "fuse")):
         display = ctx.display(mount.point)
@@ -232,13 +244,15 @@ def check(ctx) -> Section:
         if status == "ok":
             m = measure(answer)
             section.rows.append(Row(Level.OK, f"{display} ({mount.klass})",
-                                    f"{mount.fstype:<6} answers; {fmt.size(m['used'])} of {fmt.size(m['size'])} used"))
+                                    f"{mount.fstype:<6} answers; {fmt.size(m['used'])} of {fmt.size(m['size'])} used",
+                                    meter=(m["pct"], Level.OK) if m["size"] > 0 else None))
             other.append({"mount": display, "fstype": mount.fstype, "class": mount.klass, "answered": True,
                           "size": m["size"], "used": m["used"], "available": m["avail"]})
         else:
-            silence_finding(section, ctx, mount, status, f"disks.answer:{display}", display, critical=False)
+            akey = f"disks.answer:{display}"
+            silence_finding(section, ctx, mount, status, akey, display, critical=False)
             section.rows.append(Row(section.findings[-1].level, f"{display} ({mount.klass})",
-                                    section.findings[-1].message))
+                                    section.findings[-1].message, key=akey))
             other.append({"mount": display, "fstype": mount.fstype, "class": mount.klass, "answered": False})
     section.data = {"filesystems": measured, "other_mounts": other}
     local_rows = [i for i in measured if i.get("class") == "local" and i.get("answered")]
@@ -253,15 +267,16 @@ def check(ctx) -> Section:
         SummaryLine("Disk growth", ("disks.fill", "disks.burst"), growth_summary(measured, cfg)),
     ]
     for info in local_rows:
-        brief = f"{fmt.pct(info['used_pct'])}  {fmt.size(info['used'])} of {fmt.size(info['size'])}, " \
-                f"{fmt.size(info['available'])} free"
+        brief = f"{fmt.size(info['used'])} of {fmt.size(info['size'])}, {fmt.size(info['available'])} free"
         trend = info.get("trend") or {}
         if trend.get("state") == "growing" and trend.get("days_to_full") is not None:
             brief += f"; full in {fmt.days_phrase(trend['days_to_full'])}"
         elif trend.get("state") in ("steady", "shrinking"):
             brief += f"; {trend['state']}"
-        level = max((f.level for f in section.findings if f.key.endswith(":" + info["mount"])), default=Level.OK)
-        section.brief.append(Row(level, info["mount"], brief))
+        mount_findings = [f for f in section.findings if f.key.endswith(":" + info["mount"])]
+        level = max((f.level for f in mount_findings), default=Level.OK)
+        section.brief.append(Row(level, info["mount"], brief, keys=tuple(f.key for f in mount_findings),
+                                 meter=(info["used_pct"], level)))
     return section
 
 

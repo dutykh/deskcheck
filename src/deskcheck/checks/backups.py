@@ -88,21 +88,30 @@ def check(ctx) -> Section:
         return section
     data = []
     texts = []
-    for item in items:
+    remote_jobs: dict[int, Job] = {}
+    local_paths: dict[int, str | None] = {}
+    for idx, item in enumerate(items):
+        if item["path"]:
+            path = fmt.expand_home(item["path"], ctx.host.home)
+            local = local_place(ctx, path)
+            local_paths[idx] = local
+            if local is None:
+                # The trace lies on a mount that may hang, or a pattern could meet one: a child looks.
+                remote_jobs[idx] = Job(tag=f"backup:{item['name']}", op="newest", paths=[os.fsencode(path)])
+    if remote_jobs:
+        Prober(ctx.state if ctx.state.writable else None, timeout=ctx.cfg["general"]["probe_timeout"],
+               proc_root=ctx.host.path("proc")).run(list(remote_jobs.values()))
+    for idx, item in enumerate(items):
         name = item["name"]
         moment, where = None, None
         how = ""
         if item["path"]:
-            path = os.path.normpath(os.path.expanduser(item["path"]))
-            local = local_place(ctx, path)
+            local = local_paths.get(idx)
             if local is not None:
                 moment, where, _count = newest_local(local)
                 how = "newest file"
             else:
-                # The trace lies on a mount that may hang, or a pattern could meet one: a child looks.
-                job = Job(tag=f"backup:{name}", op="newest", paths=[os.fsencode(path)])
-                Prober(ctx.state if ctx.state.writable else None, timeout=ctx.cfg["general"]["probe_timeout"],
-                       proc_root=ctx.host.path("proc")).run([job])
+                job = remote_jobs[idx]
                 answer = job.answer(0) or {}
                 moment, where = answer.get("mtime"), answer.get("path")
                 how = "newest file"
@@ -130,7 +139,8 @@ def check(ctx) -> Section:
                 section.add(key, level, f"The last backup {name} is {fmt.duration(age * 3600)} old "
                             f"({fmt.when(float(moment), ctx.now)}).", hint="Check that it still runs.")
         section.rows.append(Row(level, name, text, key=key))
-        section.brief.append(Row(level, name, f"last {fmt.when(float(moment), ctx.now)}" if moment else "no trace"))
+        section.brief.append(Row(level, name, f"last {fmt.when(float(moment), ctx.now)}" if moment else "no trace",
+                                 key=key))
         texts.append(f"{name} {text.split(' (')[0]}")
         data.append(info)
     section.data = {"backups": data}

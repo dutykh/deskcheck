@@ -25,6 +25,7 @@ class Proc:
     comm: str
     start_ticks: int
     state: str
+    rss_bytes: int = 0
     instances: int = 0
     watches: int = 0
     watch_devs: dict[int, int] = field(default_factory=dict)
@@ -61,12 +62,29 @@ class ProcTable:
     def watches_on(self, kernel_dev: int) -> int:
         return sum(p.watch_devs.get(kernel_dev, 0) for p in self.procs)
 
+    def top_by(self, attr: str, limit: int = 3) -> list[tuple[str, int, int]]:
+        """Top programs aggregated by name: ``(comm, total, process_count)``, descending."""
+        totals: dict[str, int] = {}
+        counts: dict[str, int] = {}
+        for proc in self.procs:
+            value = int(getattr(proc, attr, 0) or 0)
+            if value <= 0:
+                continue
+            totals[proc.comm] = totals.get(proc.comm, 0) + value
+            counts[proc.comm] = counts.get(proc.comm, 0) + 1
+        ranked = sorted(totals.items(), key=lambda item: (-item[1], item[0]))
+        return [(comm, total, counts[comm]) for comm, total in ranked[:limit]]
+
     @classmethod
     def read(cls, host, mounts: MountTable | None, uid: int | None = None) -> ProcTable:
         uid = host.uid if uid is None else uid
         table = cls()
         proc_root = host.path("proc")
         by_id = {m.mount_id: m for m in mounts.mounts} if mounts else {}
+        try:
+            page_size = os.sysconf("SC_PAGE_SIZE")
+        except (ValueError, OSError):
+            page_size = 4096
         try:
             pids = [int(name) for name in os.listdir(proc_root) if name.isdigit()]
         except OSError:
@@ -86,9 +104,10 @@ class ProcTable:
             try:
                 rest = raw[raw.rindex(b")") + 2:].split()
                 state, start = rest[0].decode(), int(rest[19])
+                rss = max(0, int(rest[21])) * page_size if len(rest) > 21 else 0
             except (ValueError, IndexError):
-                state, start = "?", 0
-            proc = Proc(pid=pid, comm=comm, start_ticks=start, state=state)
+                state, start, rss = "?", 0, 0
+            proc = Proc(pid=pid, comm=comm, start_ticks=start, state=state, rss_bytes=rss)
             table.procs.append(proc)
             fd_dir = os.path.join(base, "fd")
             try:

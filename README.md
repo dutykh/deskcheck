@@ -8,14 +8,19 @@ It is the twin, for the machines on a desk, of [vpsusagecheck](https://github.co
 
 ```text
 deskcheck · ASUS ROG STRIX X870E-H GAMING WIFI7 (desktop) · 10:19
-Disk     /          72 %  629 GiB of 915 GiB, 239 GiB free
-Disk     /boot/efi  0.6 %  6.3 MiB of 1.05 GiB, 1.04 GiB free
-Cloud    pCloud     running, drive answers, plan 58 % (1.16 TiB of 2 TiB)
-Cloud    Dropbox    running, up to date
-Space               8.85 GiB can be freed safely: deskcheck --free all; 4.7 GiB more with your password (deskcheck --clean)
-Notice   The desktop search indexer reads the cloud drive ~/pCloudDrive, which can make the cloud client download its files (it holds 59,129 file watches on it; 93,740 files it failed to read are on record).
-         $ gsettings set org.freedesktop.Tracker3.Miner.Files ignored-directories "['po', 'CVS', 'core-dumps', 'lost+found', 'pCloudDrive']"
-Overall  NOTICE, 2 notices
+──────────────────────────────────────────────────────────────────────────────────────────────
+  Disk    /                       ███████▎░░   72 %  629 GiB of 915 GiB, 239 GiB free
+  Disk    /boot/efi               ░░░░░░░░░░  0.6 %  6.3 MiB of 1.05 GiB, 1.04 GiB free
+  Cloud   pCloud                  █████▊░░░░   58 %  running, drive answers, plan 1.16 TiB of 2 TiB
+  Cloud   Dropbox                 running, up to date
+  Space   reclaimable             8.85 GiB can be freed safely: deskcheck --free all; 4.7 GiB
+                                  more with your password (deskcheck --clean)
+──────────────────────────────────────────────────────────────────────────────────────────────
+  ● Notice    The desktop search indexer reads the cloud drive ~/pCloudDrive, which can make
+              the cloud client download its files (it holds 59,129 file watches on it; 93,740
+              files it failed to read are on record).
+              $ gsettings set org.freedesktop.Tracker3.Miner.Files ignored-directories "['po', 'CVS', 'core-dumps', 'lost+found', 'pCloudDrive']"
+  Overall     ● NOTICE  ·  2 notices
 ```
 
 The full report adds the drives, the firmware, the temperatures, every cloud client in detail, the space to free item by item, the largest and fastest-growing folders, the system, the battery of a laptop, the backups, and a summary with one line per check and the thresholds it was held against.
@@ -90,8 +95,10 @@ The checks use the programs of a usual desktop when they are there, and say so w
 |---|---|
 | `deskcheck` | the full report |
 | `deskcheck --brief` | a dozen lines: each disk, each cloud, the space to free, every problem |
+| `deskcheck --problems` | only what needs attention, with the overall verdict (`-p`) |
 | `deskcheck --json` | the same facts for other programs |
 | `deskcheck --section disks,clouds` | only some sections: disks, drives, firmware, sensors, clouds, space, folders, system, battery, backups |
+| `deskcheck --width 100` | width of the report in columns (default: terminal width) |
 | `deskcheck --scan` | survey the folders now, before the report |
 | `deskcheck --clean` | offer the clean-ups one at a time, asking before each |
 | `deskcheck --free list` | the safe items and their names |
@@ -171,7 +178,7 @@ Each item is sized by what freeing it would really give back: a file with severa
 
 | Kind | Items | What deskcheck does |
 |---|---|---|
-| safe | the Trash of the home folder, the thumbnails, the caches of pip, uv, pnpm, npm, yarn, node-gyp, Go and conda, the Julia files compiled for versions no longer installed | `--free` frees them without questions, `--clean` asks before each |
+| safe | the Trash of the home folder, the thumbnails, the caches of pip, uv, pnpm, npm, yarn, node-gyp, Go, Cargo and conda, the Julia files compiled for versions no longer installed | `--free` frees them without questions, `--clean` asks before each |
 | needs your password | old snap revisions, the system journal beyond 200 MiB, the packages kept by apt, packages no longer needed | shown with the exact command; only `--clean` runs it, after asking, and sudo asks for the password; `--free` refuses it |
 | for you to judge | the caches of the browsers, Chrome's on-device language model, the database of the search indexer, unused Flatpak runtimes, large old downloads | listed, never touched |
 | kept | the folders the settings mark with `[[keep]]`, with everything inside them | shown among the largest folders with their note, never offered |
@@ -225,7 +232,7 @@ ruff check src tests                 # the style
 uv run --group figure python docs/forecast_figure.py   # the figure of this README
 ```
 
-The tests, 120 of them (three read the machine itself and run with `uv run --group dev pytest -m realmachine`), check the mount list read correctly (spaces, escapes, names that are not valid text, btrfs subvolumes, cloud, network, AppImage and duplicate mounts); a mount that never answers reported within its time limit while the other answers are kept, a probe that survives its kill written down, and no new question sent to a mount still stuck; the survey split down to a stuck mount however deep it lies, a backup on a share looked at by a child process; a sleeping SATA drive raising nothing, the datasets of a ZFS pool judged together; the BIOS judged by its age, and the firmware updates by what their makers say of them; the forecast exact on a disk filling 1 GiB a day, silent before three measurements over 36 hours, and the 24-hour pace taken only from a measurement 18 to 36 hours old; Dropbox's status read from a fake socket that speaks its protocol, with its refusals and silences; pCloud's log read only since the client started, and a request for a login counted only until the drive started after it, to the whole second of the log; the drives, sensors and battery read from sample files; the space to free counting only files that no environment shares, and no clean-up following a link; the settings refused with the key named (a file that is not text and absurd numbers included), and their precedence; the alerts sent once, reminded after a day, closed by an all-clear, kept when a delivery fails, and untouched by a run of some sections; the JSON valid on awkward names; no colour codes when piped; and the exit codes 0, 1, 2 and 3.
+The tests, 138 of them (three read the machine itself and run with `uv run --group dev pytest -m realmachine`), check the mount list read correctly (spaces, escapes, names that are not valid text, btrfs subvolumes, cloud, network, AppImage and duplicate mounts); a mount that never answers reported within its time limit while the other answers are kept, a probe that survives its kill written down, and no new question sent to a mount still stuck; the survey split down to a stuck mount however deep it lies, a backup on a share looked at by a child process and multiple remote backups probed in parallel; a sleeping SATA drive raising nothing, the datasets of a ZFS pool judged together, and inode warnings shown on their disk rows; the BIOS judged by its age, and the firmware updates by what their makers say of them; the forecast exact on a disk filling 1 GiB a day, silent before three measurements over 36 hours, and the 24-hour pace taken only from a measurement 18 to 36 hours old; Dropbox's status read from a fake socket that speaks its protocol, with its refusals and silences; pCloud's log read only since the client started, and a request for a login counted only until the drive started after it, to the whole second of the log; file watches aggregated by program name and identical memory sensors deduplicated; the drives, sensors and battery read from sample files; the space to free counting only files that no environment shares, ignoring sparse apparent sizes, and no clean-up following a link; the settings refused with the key named (a file that is not text, out-of-order load thresholds and absurd numbers included), and their precedence; the alerts sent once, reminded after a day, closed by an all-clear, kept when a delivery fails, filled in one pass without double expansion, and untouched by a run of some sections; the JSON valid on awkward names; no colour codes when piped; and the exit codes 0, 1, 2 and 3.
 
 The code lives in `src/deskcheck`: `cli.py` (the command), `model.py` (findings and verdicts), `run.py` and `probe.py` (programs and filesystem questions under deadlines), `mounts.py`, `procs.py`, `config.py`, `history.py` (the forecast), `alerts.py`, `render.py`, `scan.py` (the survey), `savings.py` (the space to free), and one module per check in `checks/`.
 

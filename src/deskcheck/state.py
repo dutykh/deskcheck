@@ -34,13 +34,18 @@ class State:
         self.problem = ""
 
     def ensure(self) -> bool:
+        tmp = None
         try:
             self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
-            probe = self.path / ".writable"
-            probe.write_text("")
-            probe.unlink()
+            fd, tmp = tempfile.mkstemp(dir=self.path, prefix=".writable.")
+            os.close(fd)
+            os.unlink(tmp)
+            tmp = None
             self.writable = True
         except OSError as err:
+            if tmp is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
             self.writable = False
             self.problem = f"{self.path}: {err.strerror or err}"
         return self.writable
@@ -66,8 +71,9 @@ class State:
         if not self.writable:
             return False
         path = self.file(name)
-        fd, tmp = tempfile.mkstemp(dir=self.path, prefix=f".{name}.")
+        tmp = None
         try:
+            fd, tmp = tempfile.mkstemp(dir=self.path, prefix=f".{name}.")
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
                 handle.flush()
@@ -75,8 +81,9 @@ class State:
             os.replace(tmp, path)
             return True
         except OSError:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
+            if tmp is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
             return False
 
     def append_lines(self, name: str, lines: list[str]) -> bool:

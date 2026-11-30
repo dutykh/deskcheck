@@ -111,11 +111,16 @@ def test_clouds_and_backups_are_checked_like_the_rest(tmp_path):
 
 
 def test_the_printed_settings_read_back_to_the_same_values(tmp_path):
-    cfg = load(tmp_path, '[disks]\nwarning_pct = 91.5\n[[keep]]\npath = "~/.cache/big"\nnote = "kept"\n')
+    cfg = load(tmp_path, '[disks]\nwarning_pct = 91.5\n[[keep]]\npath = "~/.cache/big"\nnote = "kept\\twith\\rtab"\n')
     text = config.dump(cfg.values)
     tomllib.loads(text)
     again = load(tmp_path, text)
     assert again.values == cfg.values
+
+
+def test_load_thresholds_out_of_order_are_refused(tmp_path):
+    err = error_of(tmp_path, "[system]\nload_notice_per_core = 4.0\nload_warning_per_core = 2.0\n")
+    assert "load_notice_per_core" in err and "load_warning_per_core" in err
 
 
 def test_the_example_settings_file_changes_nothing_and_every_example_in_it_is_valid(tmp_path):

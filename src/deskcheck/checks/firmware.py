@@ -102,6 +102,7 @@ def _fwupd(ctx, section, cfg) -> dict:
         section.rows.append(Row(None, "fwupd", f"the firmware service did not answer ({why})"))
         return {"answered": False, "summary": "the firmware service did not answer"}
     updates = []
+    seen_slugs: dict[str, int] = {}
     for device in answer.get("Devices") or []:
         releases = device.get("Releases") or []
         if not releases:
@@ -119,21 +120,32 @@ def _fwupd(ctx, section, cfg) -> dict:
             message += f", which mends {fmt.plural(len(issues), 'security fault')}"
         elif urgency in URGENT:
             message += f", marked {urgency} by its maker"
-        section.add(f"firmware.update:{_slug(label)}", level, message + ".",
+        slug = _slug(label)
+        seen_slugs[slug] = seen_slugs.get(slug, 0) + 1
+        key = f"firmware.update:{slug}" if seen_slugs[slug] == 1 else f"firmware.update:{slug}-{seen_slugs[slug]}"
+        section.add(key, level, message + ".",
                     hint="The morning update installs it, or run the command (it may ask for your password).",
                     command="fwupdmgr update")
-        section.rows.append(Row(level, label, f"version {current}, update to {new} waiting",
-                                key=f"firmware.update:{_slug(label)}"))
+        section.rows.append(Row(level, label, f"version {current}, update to {new} waiting", key=key))
         updates.append({"device": label, "version": current, "new_version": new, "urgency": urgency or None,
                         "issues": issues})
-    age_days = _metadata_age(ctx)
-    if age_days is not None and age_days > cfg["metadata_notice_days"]:
+    age_days, never_refreshed = _metadata_age(ctx)
+    if never_refreshed:
+        section.add("firmware.metadata", Level.NOTICE,
+                    "The list of firmware updates has never been refreshed, so updates may be missing from it.",
+                    command="fwupdmgr refresh")
+    elif age_days is not None and age_days > cfg["metadata_notice_days"]:
         section.add("firmware.metadata", Level.NOTICE,
                     f"The list of firmware updates has not been refreshed for {fmt.plural(round(age_days), 'day')}, "
                     "so newer updates may be missing from it.",
                     command="fwupdmgr refresh")
     if not updates:
-        listed = f" (list of {fmt.duration(age_days * 86400)} ago)" if age_days is not None else ""
+        if never_refreshed:
+            listed = " (list never refreshed)"
+        elif age_days is not None:
+            listed = f" (list of {fmt.duration(age_days * 86400)} ago)"
+        else:
+            listed = ""
         level = Level.NOTICE if any(f.key == "firmware.metadata" for f in section.findings) else Level.OK
         section.rows.append(Row(level, "fwupd", f"no firmware update waiting{listed}", key="firmware.metadata"))
     summary = (f"{fmt.plural(len(updates), 'firmware update')} waiting" if updates
@@ -142,18 +154,23 @@ def _fwupd(ctx, section, cfg) -> dict:
             "summary": summary}
 
 
-def _metadata_age(ctx) -> float | None:
-    """Days since the newest list of an enabled download source of fwupd was fetched."""
+def _metadata_age(ctx) -> tuple[float | None, bool]:
+    """Days since the newest list of an enabled download source of fwupd was fetched, and whether
+    enabled download remotes exist whose list was never fetched (Mtime == 0)."""
     answer = _json(ctx.run(GET_REMOTES, timeout=20))
     if not answer:
-        return None
+        return None, False
     times = []
+    enabled_download = False
     for remote in answer.get("Remotes") or []:
         if remote.get("Enabled") and remote.get("Kind") == "download":
+            enabled_download = True
             try:
-                times.append(float(remote.get("Mtime")))
+                mtime = float(remote.get("Mtime"))
             except (TypeError, ValueError):
                 continue
+            if mtime > 0:
+                times.append(mtime)
     if not times:
-        return None
-    return max(0.0, (ctx.now - max(times)) / 86400)
+        return None, enabled_download
+    return max(0.0, (ctx.now - max(times)) / 86400), False

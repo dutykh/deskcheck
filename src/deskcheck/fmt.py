@@ -9,10 +9,15 @@ count, so that the figures agree with what those commands print.
 
 from __future__ import annotations
 
+import math
 import os
+import re
 import time
+import unicodedata
 
 _UNITS = ("B", "KiB", "MiB", "GiB", "TiB", "PiB")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_PARTIAL_BLOCKS = ("", "▏", "▎", "▍", "▌", "▋", "▊", "▉")
 
 
 def size(n: float | int | None) -> str:
@@ -20,6 +25,8 @@ def size(n: float | int | None) -> str:
     if n is None:
         return "?"
     value = float(n)
+    if not math.isfinite(value):
+        return "?"
     sign = "-" if value < 0 else ""
     value = abs(value)
     unit = 0
@@ -28,6 +35,9 @@ def size(n: float | int | None) -> str:
         unit += 1
     if unit == 0:
         return f"{sign}{int(value)} B"
+    if value >= 1023.5 and unit < len(_UNITS) - 1:
+        value /= 1024
+        unit += 1
     if value >= 100:
         text = f"{value:.0f}"
     elif value >= 10:
@@ -41,10 +51,13 @@ def pct(x: float | None) -> str:
     """A percentage: 73 %, 0.4 %."""
     if x is None:
         return "?"
-    if 0 < x < 10:
-        text = f"{x:.1f}".rstrip("0").rstrip(".")
+    value = float(x)
+    if not math.isfinite(value):
+        return "?"
+    if 0 < value < 10:
+        text = f"{value:.1f}".rstrip("0").rstrip(".")
     else:
-        text = f"{x:.0f}"
+        text = f"{value:.0f}"
     return f"{text} %"
 
 
@@ -170,6 +183,75 @@ def shell_path(path: str | bytes, home: str | bytes) -> str:
     if shown.startswith("~/"):
         return "~/" + shlex.quote(shown[2:])
     return shlex.quote(shown)
+
+
+def expand_home(path: str, home: str) -> str:
+    """Expand a leading ``~`` against ``home`` (never leaking ``os.environ['HOME']``)."""
+    if path == "~":
+        return os.path.normpath(home)
+    if path.startswith("~/"):
+        return os.path.normpath(os.path.join(home, path[2:]))
+    return os.path.normpath(os.path.expanduser(path))
+
+
+def strip_ansi(value: str) -> str:
+    return _ANSI_RE.sub("", value)
+
+
+def display_width(value: str) -> int:
+    """Terminal cell width of ``value``, ignoring ANSI escapes and accounting for wide glyphs."""
+    plain = strip_ansi(value)
+    width = 0
+    for ch in plain:
+        if unicodedata.combining(ch):
+            continue
+        width += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return width
+
+
+def pad_right(value: str, width: int) -> str:
+    gap = width - display_width(value)
+    return value + (" " * gap if gap > 0 else "")
+
+
+def pad_left(value: str, width: int) -> str:
+    gap = width - display_width(value)
+    return (" " * gap if gap > 0 else "") + value
+
+
+def wrap_lines(value: str, width: int) -> list[str]:
+    """Wrap plain text at word boundaries to at most ``width`` display columns."""
+    if width < 8 or display_width(value) <= width:
+        return [value]
+    words = value.split(" ")
+    lines: list[str] = []
+    current = ""
+    current_w = 0
+    for word in words:
+        w = display_width(word)
+        if not current:
+            current = word
+            current_w = w
+        elif current_w + 1 + w <= width:
+            current += " " + word
+            current_w += 1 + w
+        else:
+            lines.append(current)
+            current = word
+            current_w = w
+    if current:
+        lines.append(current)
+    return lines or [value]
+
+
+def bar(percent: float, width: int = 12) -> tuple[str, str]:
+    """Return ``(filled, track)`` for a smooth fractional horizontal bar of ``width`` cells."""
+    clamped = max(0.0, min(100.0, float(percent) if math.isfinite(percent) else 0.0))
+    eighths = round(clamped / 100.0 * width * 8)
+    full, rem = divmod(eighths, 8)
+    filled = "█" * full + _PARTIAL_BLOCKS[rem]
+    track = "░" * max(0, width - len(filled))
+    return filled, track
 
 
 def join_words(items: list[str], last: str = "and") -> str:

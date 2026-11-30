@@ -57,9 +57,13 @@ def build_parser() -> Parser:
                            "of the machine.")
     out = p.add_argument_group("what to print")
     out.add_argument("--brief", action="store_true", help="a dozen lines: disks, clouds, space, problems")
+    out.add_argument("-p", "--problems", action="store_true",
+                     help="only what needs attention, with the overall verdict")
     out.add_argument("-j", "--json", action="store_true", help="JSON instead of text")
     out.add_argument("--section", metavar="NAMES",
                      help="only these sections, separated by commas: " + ", ".join(SECTIONS))
+    out.add_argument("--width", metavar="COLS", type=int,
+                     help="width of the report in columns (default: terminal width)")
     out.add_argument("--color", metavar="WHEN", choices=("auto", "always", "never"),
                      help="colour: auto (default), always or never")
     out.add_argument("--no-color", action="store_true", help="the same as --color=never")
@@ -89,7 +93,7 @@ def build_parser() -> Parser:
 
 def make_state(cfg: config.Config, host: Host) -> State:
     path = cfg["general"]["state_dir"]
-    state = State(os.path.expanduser(path) if path else default_dir(host.env, host.home))
+    state = State(fmt.expand_home(path, host.home) if path else default_dir(host.env, host.home))
     state.ensure()
     return state
 
@@ -129,7 +133,7 @@ def build_report(host: Host, cfg: config.Config, state: State, sections: list[st
         job.result()  # a program started in advance and not asked for is ended within its limit
     ctx.pending.clear()
     report = Report(version=__version__, generated=ctx.now, machine=machine.describe(host, cfg.machine_name),
-                    sections=chosen, config_file=cfg.file)
+                    sections=chosen, config_file=cfg.file, home=host.home)
     if not state.writable:
         report.notes.append(f"the state folder cannot be written ({state.problem}): no history, "
                             "no forecast and no memory of alerts")
@@ -145,8 +149,11 @@ def remember(report: Report, ctx: Context, sections: list[str] | None) -> None:
         if finding.level <= Level.OK:
             continue
         before = ctx.previous.get(finding.key) or {}
-        since = before.get("since") if isinstance(before, dict) else None
-        finding.since = float(since) if since else ctx.now
+        raw_since = before.get("since") if isinstance(before, dict) else None
+        try:
+            finding.since = float(raw_since) if raw_since else ctx.now
+        except (TypeError, ValueError):
+            finding.since = ctx.now
         findings[finding.key] = {"level": int(finding.level), "since": finding.since}
     if sections:
         # A partial run keeps what the other sections found last time.
@@ -157,9 +164,11 @@ def remember(report: Report, ctx: Context, sections: list[str] | None) -> None:
 
 
 def parse_sections(text: str | None) -> list[str] | None:
-    if not text:
+    if text is None:
         return None
-    chosen = [part.strip().lower() for part in text.split(",") if part.strip()]
+    chosen = list(dict.fromkeys(part.strip().lower() for part in text.split(",") if part.strip()))
+    if not chosen:
+        raise UsageError(f"--section needs at least one section name (known: {', '.join(SECTIONS)})")
     unknown = [part for part in chosen if part not in SECTIONS]
     if unknown:
         raise UsageError(f"unknown section {', '.join(unknown)} (known: {', '.join(SECTIONS)})")
@@ -176,7 +185,10 @@ def main(argv: list[str] | None = None) -> int:
     except BrokenPipeError:
         try:
             devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, sys.stdout.fileno())
+            try:
+                os.dup2(devnull, sys.stdout.fileno())
+            finally:
+                os.close(devnull)
         except OSError:
             pass
         return 0
@@ -222,18 +234,21 @@ def _main(argv: list[str] | None) -> int:
         return doctor.init_config(host)
     style = render.Style(render.use_color(cfg["general"]["color"], sys.stdout, host.env))
     state = make_state(cfg, host)
+    if args.width is not None and args.width < 56:
+        return usage("--width must be at least 56 columns", args.json)
     if args.doctor:
         from deskcheck import doctor
-        return doctor.run(host, cfg, state, style)
+        return doctor.run(host, cfg, state, style, width=args.width)
     if args.scan_only:
         return scan.refresh(host, cfg, state, quiet=True)
-    if args.clean or args.free:
+    if args.clean or args.free is not None:
         from deskcheck import savings
-        if args.clean and args.free:
+        if args.clean and args.free is not None:
             return usage("--clean and --free go one at a time", args.json)
         if args.clean and args.yes:
             args.free, args.clean = "all", False
-        return savings.act(host, cfg, state, style, clean=args.clean, free=args.free, dry_run=args.dry_run)
+        return savings.act(host, cfg, state, style, clean=args.clean, free=args.free, dry_run=args.dry_run,
+                           width=args.width)
     if args.scan and not args.no_scan:
         if not args.quiet and not args.json:
             sys.stderr.write("deskcheck: surveying the folders (this may take a few minutes)...\n")
@@ -245,10 +260,12 @@ def _main(argv: list[str] | None) -> int:
     if not args.quiet:
         if args.json:
             sys.stdout.write(render.json_report(report))
+        elif args.problems:
+            sys.stdout.write(render.problems_report(report, style, width=args.width))
         elif args.brief:
-            sys.stdout.write(render.brief_report(report, style))
+            sys.stdout.write(render.brief_report(report, style, width=args.width))
         else:
-            sys.stdout.write(render.text_report(report, style))
+            sys.stdout.write(render.text_report(report, style, width=args.width))
         sys.stdout.flush()
     if args.notify:
         from deskcheck import alerts

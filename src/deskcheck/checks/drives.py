@@ -105,7 +105,10 @@ def _drives_of_mounts(ctx, objects: dict) -> dict[str, list[str]]:
         except OSError:
             continue
         for drive in _drives_of_block(ctx, name, by_device, by_path, depth=0):
-            out.setdefault(drive, []).append(ctx.display(mount.point))
+            shown = ctx.display(mount.point)
+            mounts_list = out.setdefault(drive, [])
+            if shown not in mounts_list:
+                mounts_list.append(shown)
     return out
 
 
@@ -165,7 +168,7 @@ def check(ctx) -> Section:
         if not nvme and not ata and not mounts:
             continue
         subject = f"{_slug(model)}-{short_hash(str(drive.get('Serial') or path))}"
-        key = f"drives.health:{subject}"
+        before_findings = len(section.findings)
         info = {"model": model, "key": subject, "size": drive.get("Size"), "bus": drive.get("ConnectionBus") or None,
                 "removable": bool(drive.get("Removable")), "holds": mounts}
         parts: list[str] = []
@@ -178,7 +181,8 @@ def check(ctx) -> Section:
             parts = ["no health data (the drive offers none to UDisks2)"]
         if mounts:
             parts.append("holds " + ", ".join(mounts))
-        section.rows.append(Row(level, model, "; ".join(parts), key=key))
+        row_keys = tuple(f.key for f in section.findings[before_findings:]) or (f"drives.health:{subject}",)
+        section.rows.append(Row(level, model, "; ".join(parts), keys=row_keys, extra={"parts": list(parts)}))
         texts.append(f"{model} {parts[0] if parts else ''}".strip())
         data.append(info)
     section.data = {"drives": data}
@@ -261,9 +265,10 @@ def _ata(section, ata, model, subject, info) -> tuple[Level, list[str]]:
     attrs_failing = max(0, int(ata.get("SmartNumAttributesFailing") or 0)) if read else 0
     temperature = _celsius(ata.get("SmartTemperature"))
     seconds = ata.get("SmartPowerOnSeconds")
+    power_hours = int(seconds) // 3600 if seconds is not None and int(seconds) > 0 else None
     info.update({"kind": "ata", "failing": failing, "bad_sectors": bad, "attributes_failing": attrs_failing,
                  "temperature_c": temperature,
-                 "power_on_hours": None if seconds is None else int(seconds) // 3600,
+                 "power_on_hours": power_hours,
                  "smart_enabled": bool(ata.get("SmartEnabled"))})
     parts = []
     level = Level.OK
@@ -276,8 +281,8 @@ def _ata(section, ata, model, subject, info) -> tuple[Level, list[str]]:
         parts.append(f"{fmt.plural(bad, 'bad sector')}")
     if temperature is not None:
         parts.append(f"{temperature:.0f} °C")
-    if seconds:
-        parts.append(f"{fmt.count(int(seconds) // 3600)} h of power")
+    if power_hours is not None:
+        parts.append(f"{fmt.count(power_hours)} h of power")
     if failing:
         section.add(f"drives.health:{subject}", Level.CRITICAL,
                     f"The drive {model} says it is failing.", hint="Copy what matters from it now, and replace it.")

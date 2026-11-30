@@ -310,3 +310,38 @@ def test_the_indexer_reading_a_cloud_drive_is_a_notice_with_the_remedy_and_can_b
     assert finding.command.endswith("\"['po', 'CVS', 'pCloudDrive']\"")
     apply_acks(section.findings, ctx.cfg.acks, ctx.now)
     assert finding.acknowledged and finding.reason == "left as it is"
+
+
+def test_file_watches_aggregate_processes_by_program_name(machine):
+    from deskcheck.model import Section
+
+    machine.mounts()
+    machine.write("proc/sys/fs/inotify/max_user_instances", "20\n")
+    machine.write("proc/sys/fs/inotify/max_user_watches", "1000\n")
+    for pid in (101, 102, 103, 104):
+        add_process(machine, pid, "agy")
+        for fd_num in (3, 4, 5, 6):
+            (machine.root / f"proc/{pid}/fd/{fd_num}").symlink_to("anon_inode:inotify")
+            machine.write(f"proc/{pid}/fdinfo/{fd_num}", "inotify wd:1 ino:1 sdev:3f\n")
+    add_process(machine, 200, "herdr-app")
+    for fd_num in (3, 4):
+        (machine.root / f"proc/200/fd/{fd_num}").symlink_to("anon_inode:inotify")
+        machine.write(f"proc/200/fdinfo/{fd_num}", "inotify wd:1 ino:1 sdev:3f\n")
+    section = Section("clouds", "Cloud services")
+    cloud.inspect_watches(context(machine, prober=StubProber({"/": vfs(900, 300)})), section)
+    finding = next(f for f in section.findings if f.key == "watches.instances")
+    assert "agy 16 (4 processes)" in finding.message
+    assert "agy 4 and agy 4" not in finding.message
+
+
+def test_autostart_ignores_commented_hidden_lines_and_parses_real_ones(machine):
+    autostart = machine.home / ".config" / "autostart"
+    autostart.mkdir(parents=True)
+    (autostart / "dropbox.desktop").write_text("[Desktop Entry]\n# Hidden=true\nExec=dropbox start\n")
+    (autostart / "pcloud.desktop").write_text("[Desktop Entry]\nHidden = true\nExec=pcloud\n")
+    names = cloud._autostart_names(str(machine.home))
+    assert "dropbox" in names and "pcloud" not in names
+
+
+def test_gsettings_unescape_handles_escaped_backslashes_before_quotes():
+    assert indexer.parse_strings(r"['a\\b', 'it\'s']") == ["a\\b", "it's"]

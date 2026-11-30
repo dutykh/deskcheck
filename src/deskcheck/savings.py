@@ -36,13 +36,14 @@ from deskcheck.run import find_program
 
 GIB = 1 << 30
 MIB = 1 << 20
+C_ENV = {"LC_ALL": "C"}
 SNAP_LIST = ["snap", "list", "--all"]
 JOURNAL_USAGE = ["journalctl", "--disk-usage"]
 AUTOREMOVE = ["apt-get", "-s", "autoremove", "--purge"]
-AUTOREMOVE_ENV = {"LC_ALL": "C"}
+AUTOREMOVE_ENV = C_ENV
 FLATPAK_RUNTIMES = ["flatpak", "list", "--runtime", "--columns=application,size"]
-PASSWORD_PROBES = [(SNAP_LIST, 15, None), (JOURNAL_USAGE, 15, None), (AUTOREMOVE, 30, AUTOREMOVE_ENV),
-                   (FLATPAK_RUNTIMES, 15, None)]
+PASSWORD_PROBES = [(SNAP_LIST, 15, C_ENV), (JOURNAL_USAGE, 15, C_ENV), (AUTOREMOVE, 30, C_ENV),
+                   (FLATPAK_RUNTIMES, 15, C_ENV)]
 
 
 @dataclass
@@ -109,6 +110,7 @@ def path_allowed(path: str, home: str) -> bool:
     allowed = (
         r"\.cache/(pip|uv|yarn|node-gyp|go-build|thumbnails)",
         r"\.npm/_cacache",
+        r"\.cargo/registry/cache",
         r"\.julia/compiled/v\d+\.\d+",
         r"\.local/share/Trash/(files|info|expunged)",
     )
@@ -170,17 +172,24 @@ def safe_items(host, where: Callable[[str], str | None] = _anywhere) -> list[Ite
     add("thumbnails", "thumbnails of pictures", os.path.join(home, ".cache", "thumbnails"),
         "rm -rf ~/.cache/thumbnails/*", "rm-contents")
     add("pip-cache", "pip cache", os.path.join(home, ".cache", "pip"), "rm -rf ~/.cache/pip", "rm-dir")
-    uv_dir = env.get("UV_CACHE_DIR") or os.path.join(home, ".cache", "uv")
+    uv_env = env.get("UV_CACHE_DIR")
+    uv_dir = fmt.expand_home(uv_env, home) if uv_env else os.path.join(home, ".cache", "uv")
     add("uv-cache", "uv cache, files no environment shares", uv_dir, "uv cache clean", "uv-clean", single=True)
-    for store in sorted(glob.glob(os.path.join(home, ".local", "share", "pnpm", "store", "v*"))):
-        add("pnpm-store", "pnpm store, packages no project uses", store, "pnpm store prune", "pnpm-prune",
-            single=True)
-        break
+    pnpm_stores = [
+        store for store in sorted(glob.glob(os.path.join(home, ".local", "share", "pnpm", "store", "v*")))
+        if where(store) is not None and os.path.isdir(store) and not os.path.islink(store)
+    ]
+    if pnpm_stores:
+        items.append(Item("pnpm-store", "pnpm store, packages no project uses", "safe", pnpm_stores[0], None,
+                          command="pnpm store prune", action="pnpm-prune",
+                          extra={"single_link": True, "paths": pnpm_stores}))
     add("npm-cache", "npm cache", os.path.join(home, ".npm", "_cacache"), "npm cache clean --force", "npm-clean")
     add("yarn-cache", "yarn cache", os.path.join(home, ".cache", "yarn"), "rm -rf ~/.cache/yarn", "rm-dir")
     add("node-gyp", "node-gyp headers", os.path.join(home, ".cache", "node-gyp"), "rm -rf ~/.cache/node-gyp",
         "rm-dir")
     add("go-build", "Go build cache", os.path.join(home, ".cache", "go-build"), "go clean -cache", "go-clean")
+    add("cargo-cache", "Cargo downloaded crates cache", os.path.join(home, ".cargo", "registry", "cache"),
+        "rm -rf ~/.cargo/registry/cache", "rm-dir")
     for root in conda_roots(home):
         add(f"conda-pkgs:{os.path.basename(root)}", f"conda packages of ~/{os.path.basename(root)} no "
             "environment uses", os.path.join(root, "pkgs"), f"~/{os.path.basename(root)}/bin/conda clean --all --yes",
@@ -200,11 +209,11 @@ def password_items(host, run, keep_mib: float) -> list[Item]:
     """The items that need a password, sized from the system's own commands."""
     items: list[Item] = []
     if find_program("snap", host.env):
-        result = run(SNAP_LIST, timeout=15)
+        result = run(SNAP_LIST, timeout=15, extra_env=C_ENV)
         revisions = []
         for line in result.text.splitlines()[1:]:
             parts = line.split()
-            if len(parts) >= 6 and "disabled" in parts[-1]:
+            if len(parts) >= 6 and "disabled" in parts[-1].split(","):
                 revisions.append((parts[0], parts[2]))
         if revisions:
             size = 0
@@ -219,7 +228,7 @@ def password_items(host, run, keep_mib: float) -> list[Item]:
                                       "while read n r; do sudo snap remove \"$n\" --revision=\"$r\"; done",
                               action="snap-remove", extra={"revisions": revisions}))
     if find_program("journalctl", host.env):
-        result = run(JOURNAL_USAGE, timeout=15)
+        result = run(JOURNAL_USAGE, timeout=15, extra_env=C_ENV)
         match = re.search(r"take up ([\d.]+)([KMGT]?)", result.text)
         if result.ok and match:
             scale = {"": 1, "K": 1 << 10, "M": MIB, "G": GIB, "T": 1 << 40}[match.group(2)]
@@ -243,7 +252,7 @@ def password_items(host, run, keep_mib: float) -> list[Item]:
         items.append(Item("apt-cache", "downloaded packages kept by apt", "password", None, size,
                           command="sudo apt-get clean", action="apt-clean"))
     if find_program("apt-get", host.env):
-        result = run(AUTOREMOVE, timeout=30, extra_env=AUTOREMOVE_ENV)
+        result = run(AUTOREMOVE, timeout=30, extra_env=C_ENV)
         names = re.findall(r"^Purg (\S+)", result.text, re.M) or re.findall(r"^Remv (\S+)", result.text, re.M)
         if names:
             size = 0
@@ -256,7 +265,7 @@ def password_items(host, run, keep_mib: float) -> list[Item]:
                               command="sudo apt-get autoremove --purge", action="apt-autoremove",
                               extra={"packages": names}))
     if find_program("flatpak", host.env):
-        result = run(FLATPAK_RUNTIMES, timeout=15)
+        result = run(FLATPAK_RUNTIMES, timeout=15, extra_env=C_ENV)
         lines = [line for line in result.text.splitlines() if line.strip()]
         if result.ok and lines:
             items.append(Item("flatpak", f"Flatpak runtimes ({len(lines)} installed) that no application may use",
@@ -317,9 +326,10 @@ def old_downloads(home: str, days: float, min_mib: float, now: float, limit: int
                     st = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                if entry.is_file(follow_symlinks=False) and st.st_size >= min_mib * MIB \
+                disk_bytes = st.st_blocks * 512
+                if entry.is_file(follow_symlinks=False) and disk_bytes >= min_mib * MIB \
                         and now - st.st_mtime >= days * 86400:
-                    found.append({"path": entry.path, "size": st.st_blocks * 512, "mtime": st.st_mtime})
+                    found.append({"path": entry.path, "size": disk_bytes, "mtime": st.st_mtime})
     except OSError:
         return []
     found.sort(key=lambda f: -f["size"])
@@ -339,7 +349,23 @@ def measure(items: list[Item], budget: float) -> None:
         if item.id == "trash":
             total, complete = 0, True
             for part in ("files", "info", "expunged"):
-                size, done = tree_size(os.path.join(item.path, part), budget=remaining)
+                left = stop - time.monotonic()
+                if left <= 0:
+                    complete = False
+                    break
+                size, done = tree_size(os.path.join(item.path, part), budget=left)
+                total += size
+                complete = complete and done
+            item.size, item.complete = total, complete
+        elif item.extra.get("paths"):
+            total, complete = 0, True
+            single = item.extra.get("single_link", False)
+            for folder in item.extra["paths"]:
+                left = stop - time.monotonic()
+                if left <= 0:
+                    complete = False
+                    break
+                size, done = tree_size(folder, single_link=single, budget=left)
                 total += size
                 complete = complete and done
             item.size, item.complete = total, complete
@@ -403,8 +429,9 @@ def do(item: Item, home: str, interactive: bool) -> bool:
     """Free one item through the fixed table of actions."""
     action = item.action
     if action == "trash":
-        return all(safe_remove(os.path.join(item.path, p), home, contents_only=True)
-                   for p in ("files", "info", "expunged") if os.path.isdir(os.path.join(item.path, p)))
+        results = [safe_remove(os.path.join(item.path, p), home, contents_only=True)
+                   for p in ("files", "info", "expunged") if os.path.isdir(os.path.join(item.path, p))]
+        return all(results)
     if action == "rm-dir":
         return safe_remove(item.path, home)
     if action == "rm-contents":
@@ -460,38 +487,53 @@ def _free_bytes(path: str | None) -> int | None:
         return None
 
 
-def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool) -> int:
+def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool, width: int | None = None) -> int:
     """The modes --clean and --free."""
     from deskcheck import run as runmod
 
     def run(argv, timeout, **kwargs):
         return runmod.run(argv, timeout=timeout, env=host.env, **kwargs)
 
+    from deskcheck import render
     from deskcheck.mounts import MountTable
 
     table = MountTable.read(host)
     runmod.UNSAFE_PREFIXES[:] = table.unsafe_points()
-    keep = [os.path.normpath(os.path.expanduser(k["path"])) for k in cfg["keep"]]
+    keep = [fmt.expand_home(k["path"], host.home) for k in cfg["keep"]]
     items = [i for i in safe_items(host, table.touchable) if not under(i.path, keep)]
     print("deskcheck: measuring what can be freed...", file=sys.stderr)
     measure(items, budget=60)
     extra = password_items(host, run, cfg["space"]["journal_keep_mib"])
     minimum = cfg["space"]["min_mib"] * MIB
     safe = sorted([i for i in items if (i.size or 0) >= minimum], key=lambda i: -(i.size or 0))
-    password = [i for i in extra if i.kind == "password" and (i.size or 0) >= minimum]
+    password = sorted([i for i in extra if i.kind == "password" and (i.size or 0) >= minimum],
+                      key=lambda i: -(i.size or 0))
+    cols = render.terminal_width(width)
     if free is not None and free.strip().lower() == "list":
-        print("Safe to free without a password (deskcheck --free NAME, or all):")
+        safe_total = sum(i.size or 0 for i in safe)
+        pwd_total = sum(i.size or 0 for i in password)
+        print(render.section_rule("SAFE TO FREE", f"total {fmt.size(safe_total)}  ·  deskcheck --free NAME or all",
+                                  style, cols))
+        id_width = max((len(i.id) for i in safe + password), default=12)
         for item in safe:
-            print(f"  {item.id:<24} {fmt.size(item.size):>10}{'+' if not item.complete else ' '}  {item.title}")
+            approx = "+" if not item.complete else " "
+            print(f"  {style.tag('safe', f'{item.id:<{id_width}}')}  "
+                  f"{style.bold(f'{fmt.size(item.size):>9}')}{approx}  {item.title}")
         if not safe:
-            print("  nothing worth freeing")
+            print("  " + style.dim("nothing worth freeing"))
         if password:
-            print("Needing your password (offered by deskcheck --clean):")
+            print()
+            print(render.section_rule("NEEDING YOUR PASSWORD", f"total {fmt.size(pwd_total)}  ·  deskcheck --clean",
+                                      style, cols))
             for item in password:
-                print(f"  {item.id:<24} {fmt.size(item.size):>10}   {item.title}")
+                print(f"  {style.tag('password', f'{item.id:<{id_width}}')}  "
+                      f"{style.bold(f'{fmt.size(item.size):>9}')}   {item.title}")
         return 0
     if free is not None:
         wanted = [w.strip() for w in re.split(r"[,\s]+", free) if w.strip()]
+        if not wanted:
+            print("deskcheck: --free needs 'list', 'all' or item names", file=sys.stderr)
+            return 3
         by_id = {i.id: i for i in safe}
         refused = [w for w in wanted if any(w == i.id for i in password)]
         if refused:
@@ -500,7 +542,7 @@ def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool) -
             wanted = [w for w in wanted if w not in refused]
             if not wanted:
                 return 3
-        if wanted == ["all"]:
+        if [w.lower() for w in wanted] == ["all"]:
             chosen = list(safe)
         else:
             unknown = [w for w in wanted if w not in by_id]
@@ -517,8 +559,9 @@ def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool) -
         return 3
     chosen = []
     for item in safe + password:
-        tag = "needs your password" if item.kind == "password" else "safe"
-        print(f"\n{style.bold(item.title)}: {fmt.size(item.size)} ({tag})\n  $ {item.command}")
+        tag = style.tag("password", "needs your password") if item.kind == "password" else style.tag("safe", "safe")
+        print(f"\n{style.bold(item.title)}  ·  {style.bold(fmt.size(item.size))} ({tag})\n"
+              f"  {style.command('$ ' + item.command)}")
         if dry_run:
             continue
         try:
@@ -538,15 +581,18 @@ def _run_items(items: list[Item], home: str, interactive: bool, dry_run: bool, s
     before = _free_bytes(home)
     for item in items:
         if dry_run:
-            print(f"would free {item.id}: {fmt.size(item.size)}, {item.title}  ($ {item.command})")
+            print(f"  {style.dim('would free')} {style.bold(item.id)}  {fmt.size(item.size):>9}  {item.title}")
+            print(f"             {style.dim('$ ' + item.command)}")
             continue
-        print(f"freeing {item.id}: {item.title}")
+        print(f"  {style.dim('freeing')} {style.bold(item.id)}  {item.title}")
         if do(item, home, interactive):
             freed.append(item.id)
+            print(f"  {style.tag('safe', '✓ freed')} {item.id}")
         else:
             failed += 1
+            print(f"  {style.tag('critical', '✖ failed')} {item.id}")
             if item.kind == "password":
-                print(f"  to do it yourself: {item.command}")
+                print(f"    to do it yourself: {style.command(item.command)}")
     if freed and state is not None:
         # The sizes of the last survey no longer hold for what was just freed.
         survey = state.read_json("scan.json", None)
@@ -556,5 +602,7 @@ def _run_items(items: list[Item], home: str, interactive: bool, dry_run: bool, s
             state.write_json("scan.json", survey)
     after = _free_bytes(home)
     if not dry_run and before is not None and after is not None and items:
-        print(f"free space on the disk of the home folder: {fmt.size(before)} before, {fmt.size(after)} now")
+        gained = after - before
+        delta = f" (+{fmt.size(gained)})" if gained > 0 else ""
+        print(f"\nFree space on the disk of the home folder: {fmt.size(before)} → {style.bold(fmt.size(after))}{delta}")
     return 1 if failed else 0

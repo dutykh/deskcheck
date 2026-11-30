@@ -171,10 +171,50 @@ def test_the_message_names_the_problems_and_tg_ping_gets_the_body_on_its_input(m
 
 def test_a_command_template_is_filled_without_a_shell(machine):
     cfg = machine.config('[notify]\npreset = "command"\ncommand = ["ntfy", "publish", "t", "{subject}; {level}"]\n')
-    report = report_with(Finding("k", Level.WARNING, "x; rm -rf ~"))
+    report = report_with(Finding("k", Level.WARNING, "x; rm -rf ~; {body}"))
     subject, body, level = alerts.compose(report, "alert", ["k"])
     argv = alerts.argv_for(cfg, subject, body, level, "alert", report)
-    assert argv == ["ntfy", "publish", "t", "deskcheck: WARNING, x; rm -rf ~; warning"]
+    assert argv == ["ntfy", "publish", "t", "deskcheck: WARNING, x; rm -rf ~; {body}; warning"]
+
+
+def test_sparse_downloads_are_judged_by_actual_blocks_and_multiple_pnpm_stores_are_summed(machine):
+    downloads = machine.home / "Downloads"
+    downloads.mkdir()
+    sparse = downloads / "sparse.img"
+    with open(sparse, "wb") as handle:
+        handle.truncate(500 * MIB)
+    old = machine.clock[0] - 200 * 86400
+    os.utime(sparse, (old, old))
+    assert savings.old_downloads(str(machine.home), 90, 100, machine.clock[0]) == []
+
+    for ver in ("v3", "v10"):
+        folder = machine.home / ".local" / "share" / "pnpm" / "store" / ver
+        folder.mkdir(parents=True)
+        (folder / "pkg.bin").write_bytes(b"z" * 100_000)
+    (machine.home / ".cargo" / "registry" / "cache").mkdir(parents=True)
+    items = {i.id: i for i in savings.safe_items(machine.host())}
+    assert "pnpm-store" in items and "cargo-cache" in items
+    assert len(items["pnpm-store"].extra["paths"]) == 2
+    savings.measure([items["pnpm-store"]], budget=5)
+    assert items["pnpm-store"].size >= 200_000
+
+
+def test_fill_parents_does_not_bleed_across_sibling_prefixes():
+    sizes = {"/mnt/data/a": 100, "/mnt/data2/b": 500}
+    scan._fill_parents(sizes, "/mnt/data")
+    assert sizes["/mnt/data"] == 100
+    assert "/mnt/data2" not in sizes
+
+
+def test_problems_report_and_strict_section_and_free_parsing(tmp_path):
+    report = report_with(Finding("disks.usage:/", Level.WARNING, "/ is 92 % full.", command="deskcheck --free all"))
+    out = render.problems_report(report, render.Style(False), width=88)
+    assert "WHAT NEEDS ATTENTION" in out and "/ is 92 % full." in out and "$ deskcheck --free all" in out
+    clean = report_with()
+    assert "Everything checked is in order." in render.problems_report(clean, render.Style(False), width=88)
+    assert deskcheck("--section", ",", tmp_path=tmp_path).returncode == 3
+    assert deskcheck("--free", "", tmp_path=tmp_path).returncode == 3
+    assert deskcheck("--width", "20", tmp_path=tmp_path).returncode == 3
 
 
 # Outputs and the command -----------------------------------------------------------------------------------

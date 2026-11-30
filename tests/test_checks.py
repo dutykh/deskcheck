@@ -235,3 +235,65 @@ def test_hysteresis_keeps_a_level_until_the_value_falls_a_margin_below_its_thres
     ctx.previous = {"disks.usage:/": {"level": int(Level.WARNING)}}
     assert ctx.graded("disks.usage:/", 89.0, 80, 90, 95, margin=2) == Level.WARNING
     assert ctx.graded("disks.usage:/", 87.5, 80, 90, 95, margin=2) == Level.NOTICE
+
+
+def test_inode_warning_raises_the_disk_row_level_and_acknowledging_marks_it_known(machine):
+    from deskcheck import render
+    from deskcheck.model import Report, apply_acks
+
+    machine.mounts()
+    settings = '[[ack]]\nkey = "disks.inodes:/"\nreason = "many tiny build files"\nlevel = "warning"\n'
+    ctx = context(machine, settings, prober=StubProber({"/": vfs(100, 70, files=1000, ffree=50)}))
+    section = disks.check(ctx)
+    assert section.rows[0].level == Level.WARNING
+    assert "disks.inodes:/" in section.rows[0].all_keys()
+    report = Report(version="t", generated=ctx.now, machine={"model": "m"}, sections=[section])
+    apply_acks(report.findings, ctx.cfg.acks, ctx.now)
+    rendered = render.text_report(report, render.Style(False), width=96)
+    assert "○ known" in rendered and "○ KNOWN" in rendered
+
+
+def test_identical_dimm_sensors_produce_one_finding_and_battery_pairs_units(machine):
+    machine.mounts()
+    _hwmon(machine, 0, "spd5118", [("temp1", 86.0, 85.0)])
+    _hwmon(machine, 1, "spd5118", [("temp1", 89.0, 85.0)])
+    section = hardware.sensors(context(machine))
+    assert len(section.findings) == 1
+    assert "89 °C" in section.findings[0].message
+    assert hardware._group("xen_something") == "board"
+
+    base = "sys/class/power_supply/BAT0"
+    for name, value in (("type", "Battery"), ("charge_full", "4000000"), ("charge_full_design", "5000000"),
+                        ("energy_full_design", "60000000")):
+        machine.write(f"{base}/{name}", value + "\n")
+    bats = hardware.read_batteries(machine.host())
+    assert bats[0]["health_pct"] == 80.0
+
+
+def test_high_memory_names_top_processes_and_ata_unknown_hours_are_omitted(machine, monkeypatch):
+    machine.mounts()
+    machine.write("proc/meminfo", "MemTotal: 1000000 kB\nMemAvailable: 20000 kB\n")
+    # Field 22 (0-based 19 after ') ') is start_ticks, field 24 (21 after ') ') is rss in pages
+    for pid in (101, 102):
+        machine.write(f"proc/{pid}/comm", "julia\n")
+        machine.write(f"proc/{pid}/stat", f"{pid} (julia) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 0 100000\n")
+        (machine.root / f"proc/{pid}/fd").mkdir(parents=True, exist_ok=True)
+    section = system.check(context(machine))
+    mem_finding = next(f for f in section.findings if f.key == "system.memory")
+    assert "julia" in mem_finding.message and "2 processes" in mem_finding.message
+
+    monkeypatch.setattr("deskcheck.host.Host.program", lambda self, name: f"/usr/bin/{name}")
+    managed = json.loads((DATA / "udisks-managed.json").read_text())
+    for path, ifaces in managed["data"][0].items():
+        if "/drives/" in path:
+            ifaces.pop("org.freedesktop.UDisks2.NVMe.Controller", None)
+            ifaces["org.freedesktop.UDisks2.Drive"]["Model"]["data"] = "WDC WD40EFRX"
+            ifaces["org.freedesktop.UDisks2.Drive.Ata"] = {
+                "SmartSupported": {"type": "b", "data": True}, "SmartEnabled": {"type": "b", "data": True},
+                "SmartUpdated": {"type": "t", "data": 1795786194}, "SmartFailing": {"type": "b", "data": False},
+                "SmartNumBadSectors": {"type": "x", "data": 0}, "SmartNumAttributesFailing": {"type": "i", "data": 0},
+                "SmartTemperature": {"type": "d", "data": 308.15}, "SmartPowerOnSeconds": {"type": "x", "data": -1}}
+    machine.runner.table[tuple(drives.MANAGED)] = ok(json.dumps(managed))
+    drive_section = drives.check(context(machine, prober=StubProber({"/": vfs(900, 300)})))
+    assert "-1 h of power" not in drive_section.rows[0].text
+    assert drive_section.data["drives"][0]["power_on_hours"] is None

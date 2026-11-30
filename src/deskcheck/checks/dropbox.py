@@ -40,8 +40,11 @@ def ask(path: str, command: str, args: dict[str, str] | None = None, timeout: fl
     request = "\n".join(lines).encode("utf-8")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(timeout)
-        sock.connect(path)
-        sock.sendall(request)
+        try:
+            sock.connect(path)
+            sock.sendall(request)
+        except TimeoutError:
+            raise DropboxSilent()
         buffer = b""
         deadline = time.monotonic() + timeout
         while True:

@@ -67,7 +67,8 @@ class Result:
         if self.error:
             return self.error
         if self.timed_out:
-            return f"no answer within {self.duration:.0f} s"
+            shown = f"{self.duration:.1f}" if self.duration < 10 else f"{self.duration:.0f}"
+            return f"no answer within {shown} s"
         if self.returncode != 0:
             line = self.first_line()
             return f"exit status {self.returncode}" + (f": {line}" if line else "")
@@ -86,11 +87,17 @@ def search_path(env: Mapping[str, str] | None = None) -> list[str]:
     return folders
 
 
+def _under_unsafe(path: str) -> bool:
+    return any(path == p or path.startswith(p.rstrip("/") + "/") for p in UNSAFE_PREFIXES)
+
+
 def find_program(name: str, env: Mapping[str, str] | None = None) -> str | None:
     if "/" in name:
-        return name if os.access(name, os.X_OK) else None
+        if _under_unsafe(os.path.abspath(name)):
+            return None
+        return name if os.path.isfile(name) and os.access(name, os.X_OK) else None
     for folder in search_path(env):
-        if any(folder == p or folder.startswith(p.rstrip("/") + "/") for p in UNSAFE_PREFIXES):
+        if _under_unsafe(folder):
             continue
         candidate = os.path.join(folder, name)
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
@@ -188,6 +195,8 @@ def _collect(job: Running) -> Result:
                 if key.data == "in":
                     try:
                         sent = os.write(key.fileobj.fileno(), pending[:65536])
+                    except BlockingIOError:
+                        continue
                     except (BrokenPipeError, OSError):
                         sent = len(pending)
                     pending = pending[sent:]

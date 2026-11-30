@@ -75,20 +75,28 @@ def model(host) -> str:
     if product and version and version.lower() not in product.lower() and len(version) < 24:
         if any(ch.isalpha() for ch in version) and " " in version:
             product = f"{product} {version}"
-    if vendor and product and product.lower().startswith(vendor.split()[0].lower()):
-        return product
     short_vendor = vendor.split()[0] if vendor else ""
     if short_vendor.upper() in ("ASUSTEK",):
         short_vendor = "ASUS"
+    if short_vendor and product and product.lower().startswith(short_vendor.lower()):
+        return product
     return " ".join(part for part in (short_vendor, product) if part) or "unknown model"
 
 
 def os_name(host) -> str:
     text = host.read_text("etc", "os-release", default="") or host.read_text("usr", "lib", "os-release", default="")
+    fallback = ""
     for line in (text or "").splitlines():
         if line.startswith("PRETTY_NAME="):
-            return line.split("=", 1)[1].strip().strip('"')
-    return platform.system()
+            return line.split("=", 1)[1].strip().strip("\"'")
+        if line.startswith("NAME="):
+            fallback = line.split("=", 1)[1].strip().strip("\"'")
+    return fallback or platform.system()
+
+
+def kernel_release(host) -> str:
+    text = (host.read_text("proc", "sys", "kernel", "osrelease", default="") or "").strip()
+    return text or os.uname().release
 
 
 def uptime(host) -> float | None:
@@ -107,6 +115,6 @@ def describe(host, name: str = "") -> dict:
         "model": model(host),
         "chassis": chassis(host),
         "os": os_name(host),
-        "kernel": os.uname().release,
+        "kernel": kernel_release(host),
         "uptime_s": uptime(host),
     }

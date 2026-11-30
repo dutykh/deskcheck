@@ -96,3 +96,14 @@ def test_the_service_is_not_asked_when_the_settings_say_so(board, machine):
     board.fwupd()
     board.run("[firmware]\nfwupd = false\n")
     assert not any(call[:1] == ["fwupdmgr"] for call in machine.runner.calls)
+
+
+def test_a_remote_never_refreshed_says_so_instead_of_counting_from_1970(board, machine):
+    board.write_bios(6)
+    machine.runner.table[tuple(firmware.GET_UPDATES)] = ok(json.dumps({"Devices": []}))
+    remotes = {"Remotes": [{"Id": "lvfs", "Enabled": True, "Kind": "download", "Mtime": 0}]}
+    machine.runner.table[tuple(firmware.GET_REMOTES)] = ok(json.dumps(remotes))
+    section = board.run()
+    [finding] = section.findings
+    assert finding.key == "firmware.metadata" and "never been refreshed" in finding.message
+    assert "list never refreshed" in next(r.text for r in section.rows if r.label == "fwupd")

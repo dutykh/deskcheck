@@ -26,6 +26,8 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from deskcheck import fmt
+
 PSEUDO_TYPES = {
     "proc", "sysfs", "devtmpfs", "devpts", "cgroup", "cgroup2", "securityfs", "debugfs", "tracefs",
     "pstore", "bpf", "configfs", "fusectl", "mqueue", "hugetlbfs", "autofs", "binfmt_misc",
@@ -192,10 +194,9 @@ def classify(mount: Mount, home: str = "", host=None) -> None:
     if point.startswith("/tmp/.mount_") and fstype.startswith("fuse"):
         mount.klass = "appimage"
         return
-    if fstype in PSEUDO_TYPES or point.startswith(("/proc/", "/sys/", "/dev/", "/run/user/", "/run/snapd")):
-        if fstype not in LOCAL_TYPES or point.startswith(("/proc/", "/sys/")):
-            mount.klass = "pseudo"
-            return
+    if fstype in PSEUDO_TYPES or point.startswith(("/proc/", "/sys/")):
+        mount.klass = "pseudo"
+        return
     if fstype in CLOUD_TYPES:
         mount.klass, mount.provider = "cloud", CLOUD_TYPES[fstype]
         return
@@ -204,6 +205,9 @@ def classify(mount: Mount, home: str = "", host=None) -> None:
         return
     if fstype in NETWORK_TYPES or (fstype.startswith("fuse") and mount.source.startswith(("http://", "https://"))):
         mount.klass = "network"
+        return
+    if point.startswith(("/dev/", "/run/user/", "/run/snapd")) and fstype not in LOCAL_TYPES:
+        mount.klass = "pseudo"
         return
     if fstype in LOCAL_TYPES:
         mount.klass = "local"
@@ -311,7 +315,7 @@ class MountTable:
     def safe_resolve(self, path: str) -> tuple[str, bool]:
         """Resolve the symbolic links of a path one component at a time, never asking a mount
         that may hang. Returns the path reached and whether it is safe to touch."""
-        path = os.path.abspath(os.path.expanduser(path))
+        path = os.path.abspath(fmt.expand_home(path, self.home))
         parts = [p for p in path.split("/") if p]
         resolved = "/"
         hops = 0

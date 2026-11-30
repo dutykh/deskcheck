@@ -47,18 +47,33 @@ for i, p in enumerate(sys.argv[2:]):
             import glob, stat
             names = glob.glob(p) if any(c in p for c in b"*?[") else [p]
             best = None
+            last_errno = None
             for name in names:
-                s = os.stat(name)
+                try:
+                    s = os.stat(name)
+                except OSError as e:
+                    last_errno = e.errno
+                    continue
                 if stat.S_ISDIR(s.st_mode):
-                    with os.scandir(name) as entries:
-                        for entry in entries:
-                            t = entry.stat(follow_symlinks=False).st_mtime
-                            if best is None or t > best[0]:
-                                best = (t, os.fsdecode(entry.path))
+                    try:
+                        with os.scandir(name) as entries:
+                            for entry in entries:
+                                try:
+                                    t = entry.stat(follow_symlinks=False).st_mtime
+                                except OSError:
+                                    continue
+                                if best is None or t > best[0]:
+                                    best = (t, os.fsdecode(entry.path))
+                    except OSError as e:
+                        last_errno = e.errno
+                        continue
                 elif best is None or s.st_mtime > best[0]:
                     best = (s.st_mtime, os.fsdecode(name))
-            r.update(matches=len(names), mtime=best[0] if best else None,
-                     path=best[1] if best else None)
+            if best is None and last_errno is not None and not any(c in p for c in b"*?["):
+                r["errno"] = last_errno
+            else:
+                r.update(matches=len(names), mtime=best[0] if best else None,
+                         path=best[1] if best else None)
         else:
             r["errno"] = 22
     except OSError as e:
@@ -154,7 +169,11 @@ class Prober:
         for job in jobs:
             job.started = now
             if job.tag in alive:
-                job.stuck_since = float(alive[job.tag].get("since") or time.time())
+                try:
+                    since_val = float(alive[job.tag].get("since"))
+                except (TypeError, ValueError):
+                    since_val = time.time()
+                job.stuck_since = since_val
                 continue
             if not job.paths:
                 job.finished = now
@@ -185,6 +204,9 @@ class Prober:
                         chunk = b""
                     if not chunk:
                         sel.unregister(key.fileobj)
+                        if job.buffer.strip():
+                            self._take(job, job.buffer)
+                            job.buffer = b""
                         job.finished = time.monotonic()
                         continue
                     job.buffer += chunk
@@ -202,8 +224,13 @@ class Prober:
             if proc.stdout is not None:
                 with contextlib.suppress(OSError):
                     proc.stdout.close()
-            if job.finished is not None and job.complete and proc.poll() is not None:
-                continue
+            if job.finished is not None and job.complete:
+                if proc.poll() is not None:
+                    continue
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=0.05)
+                if proc.poll() is not None:
+                    continue
             with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
                 os.killpg(proc.pid, signal.SIGKILL)
             late.append(job)
@@ -217,7 +244,8 @@ class Prober:
                 if not job.complete:
                     start = process_start(proc.pid, self.proc_root)
                     if start is not None:
-                        job.stuck_since = time.time() - self.timeout
+                        elapsed = max(0.0, time.monotonic() - job.started)
+                        job.stuck_since = time.time() - elapsed
                         record[job.tag] = {"pid": proc.pid, "start": start, "since": job.stuck_since}
                         changed = True
         for tag in list(record):

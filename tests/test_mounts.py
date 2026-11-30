@@ -127,6 +127,18 @@ def _stamped(root, name, epoch):
     os.utime(folder, (epoch, epoch))
 
 
+def test_network_or_cloud_mounts_under_run_user_are_never_treated_as_safe_pseudo():
+    data = (b"1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+            b"2 1 0:42 / /run/user/1000/nas rw - nfs4 nas:/export rw\n"
+            b"3 1 0:43 / /run/user/1000/cloud rw - fuse.rclone koofr: rw\n")
+    found = mounts.parse(data)
+    for mount in found:
+        mounts.classify(mount, "/home/user")
+    by = {m.point: m for m in found}
+    assert by[b"/run/user/1000/nas"].klass == "network" and by[b"/run/user/1000/nas"].may_hang
+    assert by[b"/run/user/1000/cloud"].klass == "cloud" and by[b"/run/user/1000/cloud"].may_hang
+
+
 def test_the_making_of_a_fuse_connection_is_read_from_the_folder_the_kernel_keeps_for_it(tmp_path):
     host = Host(root=str(tmp_path))
     drive = _mount(mount_line(7, "0:121", "/home/user/pCloudDrive", "fuse", "pCloud.fs"))
