@@ -243,6 +243,23 @@ def dedupe(mounts: list[Mount]) -> list[Mount]:
     return [groups[key] for key in order]
 
 
+def connection_started(host, mount: Mount) -> float | None:
+    """The moment the kernel made the connection of a FUSE mount, or None when it cannot be told.
+
+    The control filesystem of FUSE keeps one folder for each connection, /sys/fs/fuse/connections/N,
+    where N is the device number of the mount, and the kernel stamps the folder when it makes the
+    connection. The folder belongs to the kernel and not to the program behind the mount, so looking
+    at it cannot hang. A mount that is not FUSE, and a machine without the control filesystem, give
+    None.
+    """
+    if not mount.fstype.startswith("fuse"):
+        return None
+    try:
+        return os.stat(host.path("sys", "fs", "fuse", "connections", str(mount.kernel_dev))).st_mtime
+    except OSError:
+        return None
+
+
 @dataclass
 class MountTable:
     mounts: list[Mount]

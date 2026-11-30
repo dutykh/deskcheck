@@ -26,6 +26,7 @@ from deskcheck.checks import dropbox, indexer, pcloud
 from deskcheck.checks.disks import measure, silence_finding
 from deskcheck.history import fill_level, fit
 from deskcheck.model import Level, Row, Section, SummaryLine
+from deskcheck.mounts import connection_started
 from deskcheck.savings import tree_size
 
 PRESETS: dict[str, dict] = {
@@ -198,6 +199,7 @@ def inspect_client(ctx, section, spec, covered) -> dict:
             brief.append("NOT running")
             level = Level.WARNING
     mount = None
+    drive_since = None
     if kind == "pcloud":
         mount = next((m for m in ctx.mounts.of_class("cloud") if m.provider == "pcloud"), None)
     if mount is None and spec["mount"]:
@@ -227,6 +229,9 @@ def inspect_client(ctx, section, spec, covered) -> dict:
             parts.append(f"drive {display} answers")
             brief.append("drive answers")
             info["mount_answers"] = True
+            drive_since = connection_started(ctx.host, mount)
+            if drive_since is not None:
+                info["mount_started"] = drive_since
             if kind == "pcloud" and m["size"] > 0:
                 level = max(level, _quota(ctx, section, name, m["used"], m["size"], parts, brief, info))
         else:
@@ -236,7 +241,7 @@ def inspect_client(ctx, section, spec, covered) -> dict:
             brief.append("drive DOES NOT ANSWER")
             info["mount_answers"] = False
     if kind == "pcloud":
-        level = max(level, _pcloud_log(ctx, section, name, since, parts, info))
+        level = max(level, _pcloud_log(ctx, section, name, since, parts, info, drive_since))
     if kind == "dropbox":
         level = max(level, _dropbox(ctx, section, name, running, parts, brief, info))
     elif spec["folder"]:
@@ -334,28 +339,36 @@ def _quota(ctx, section, name, used, total, parts, brief, info) -> Level:
     return level
 
 
-def _pcloud_log(ctx, section, name, since, parts, info) -> Level:
+def _pcloud_log(ctx, section, name, since, parts, info, drive_since=None) -> Level:
     hours = ctx.cfg["clouds"]["log_hours"]
     events = pcloud.events(ctx.host.home)
     start = since if since is not None else ctx.now - hours * 3600
     recent = [e for e in events if e[0] >= start]
-    login = [e for e in recent if e[1] == "login"]
+    asked = [e for e in recent if e[1] == "login"]
+    # The log keeps errors only, so a good login leaves no line to cancel the one that asked for it. A
+    # client can start its drive only after it has logged in: a drive that answers and was made after
+    # a request shows that the request was met. The log gives whole seconds, hence the second of margin.
+    login = [e for e in asked if drive_since is None or drive_since < e[0] + 1]
+    met = [e for e in asked if e not in login]
     offline = [e for e in recent if e[1] == "offline" and e[0] >= ctx.now - hours * 3600]
-    info["log"] = {"since": start, "login_problems": len(login), "offline_spells": len(offline),
-                   "drive_start_failures": sum(1 for e in recent if e[1] == "mount")}
+    info["log"] = {"since": start, "login_problems": len(login), "login_met": len(met),
+                   "offline_spells": len(offline), "drive_start_failures": sum(1 for e in recent if e[1] == "mount")}
     level = Level.OK
     if login:
         section.add(f"cloud.login:{name}", Level.WARNING,
                     f"{name} asked for a new login at {fmt.when(login[-1][0], ctx.now)}; until then it does not "
                     "synchronise.", hint="Open its window and sign in again.")
         level = Level.WARNING
+    elif met:
+        parts.append(f"its request for a login at {fmt.when(met[-1][0], ctx.now)} was met when the drive started "
+                     f"at {fmt.when(drive_since, ctx.now)}")
     if offline:
         times = fmt.plural(len(offline), "time")
         section.add(f"cloud.offline:{name}", Level.NOTICE,
                     f"{name} went offline at {fmt.when(offline[-1][0], ctx.now)} ({times} in the last "
                     f"{hours:g} hours); its log does not say when it came back.")
         level = max(level, Level.NOTICE)
-    if not login and not offline:
+    if not login and not met and not offline:
         parts.append("its log shows no problem" + (" since it started" if since else ""))
     return level
 

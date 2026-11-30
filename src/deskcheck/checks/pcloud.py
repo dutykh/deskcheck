@@ -9,7 +9,9 @@ probe of the mount. Its database is locked while it runs and is never opened. It
 (~/.config/pcloud/logs/main.log, then main.old.log) keeps warnings and errors only, one line
 each, ``[YYYY-MM-DD HH:MM:SS.mmm] [level] text`` in local time. A failure to start the drive
 appears there about once a day even when the drive comes up, so it counts only while the drive
-is missing; login problems and offline spells count only after the client last started.
+is missing; login problems and offline spells count only after the client last started. A request
+for a login is judged together with the drive: the log says nothing of a good login, so the check
+in cloud.py counts the request as met when the drive began after it.
 """
 
 from __future__ import annotations

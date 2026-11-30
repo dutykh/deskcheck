@@ -12,6 +12,7 @@ import pytest
 from conftest import mount_line, ok
 from test_checks import StubProber, add_process, context, vfs
 
+from deskcheck import fmt
 from deskcheck.checks import cloud, dropbox, indexer, pcloud
 from deskcheck.model import Level, apply_acks
 
@@ -74,6 +75,87 @@ def test_a_drive_that_does_not_answer_is_critical(machine):
     section = cloud.check(context(machine, prober=StubProber({"/": vfs(900, 300)}, hung={drive})))
     finding = next(f for f in section.findings if f.key == "cloud.mount:~/pCloudDrive")
     assert finding.level == Level.CRITICAL
+
+
+# A request for a login, met or not ----------------------------------------------------------------------
+
+REQUEST = [(8, "Status: Bad Login Token"), (31, "Creating start screen window due to LOGIN_REQUIRED status")]
+
+
+def pcloud_session(machine, lines, drive_made=None, minor=121):
+    """A pCloud client that started 5000 s ago, with its drive mounted and its log written from pairs
+    (seconds after the start, text). The control filesystem of FUSE keeps its folder for the drive,
+    stamped ``drive_made`` seconds after the start, or none when that is None."""
+    drive = str(machine.home / "pCloudDrive")
+    machine.mounts(mount_line(2, f"0:{minor}", drive, "fuse", "pCloud.fs"))
+    machine.write("proc/stat", f"btime {int(machine.clock[0] - 10000)}\n")
+    add_process(machine, 4242, "pcloud.bin", start=int(5000 * os.sysconf("SC_CLK_TCK")))
+    started = machine.clock[0] - 5000
+    if drive_made is not None:
+        folder = machine.root / "sys" / "fs" / "fuse" / "connections" / str(minor)
+        folder.mkdir(parents=True)
+        (folder / "abort").write_text("")
+        os.utime(folder, (started + drive_made, started + drive_made))
+    write_log(machine, [f"[{stamp(started + at)}] [error] {text}" for at, text in lines])
+    ctx = context(machine, prober=StubProber({"/": vfs(900, 300), drive: vfs(2048, 860)}))
+    return ctx, started
+
+
+def pcloud_info(section):
+    return next(c for c in section.data["clients"] if c["name"] == "pCloud")
+
+
+def test_a_login_request_is_met_when_the_drive_started_after_it(machine):
+    lines = REQUEST + [(232, "Failed to start filesystem, error code: -1")]
+    ctx, started = pcloud_session(machine, lines, drive_made=231)
+    section = cloud.check(ctx)
+    assert "cloud.login:pCloud" not in {f.key for f in section.findings}
+    row = next(r for r in section.rows if r.label == "pCloud")
+    assert "its request for a login at" in row.text and "was met when the drive started at" in row.text
+    assert "its log shows no problem" not in row.text
+    info = pcloud_info(section)
+    assert info["log"]["login_problems"] == 0 and info["log"]["login_met"] == 2
+    assert info["mount_started"] == started + 231
+
+
+def test_a_login_request_stands_when_the_drive_started_before_it(machine):
+    ctx, _ = pcloud_session(machine, [(600, "Status: Bad Login Token")], drive_made=5)
+    section = cloud.check(ctx)
+    finding = next(f for f in section.findings if f.key == "cloud.login:pCloud")
+    assert finding.level == Level.WARNING and "asked for a new login" in finding.message
+    assert pcloud_info(section)["log"]["login_met"] == 0
+
+
+def test_a_login_request_stands_when_the_control_filesystem_does_not_tell_when_the_drive_started(machine):
+    ctx, _ = pcloud_session(machine, REQUEST, drive_made=None)
+    section = cloud.check(ctx)
+    assert any(f.key == "cloud.login:pCloud" for f in section.findings)
+    assert "mount_started" not in pcloud_info(section)
+
+
+@pytest.mark.parametrize("after, met", [(0.5, False), (1.0, True), (30.0, True)])
+def test_the_whole_second_of_the_log_decides_whether_the_drive_started_after_the_request(machine, after, met):
+    ctx, _ = pcloud_session(machine, [(100, "Status: Bad Login Token")], drive_made=100 + after)
+    section = cloud.check(ctx)
+    assert ("cloud.login:pCloud" not in {f.key for f in section.findings}) is met
+
+
+def test_a_second_request_after_the_drive_started_is_reported_and_the_first_stays_met(machine):
+    ctx, started = pcloud_session(machine, REQUEST + [(900, "Status: Bad Login Token")], drive_made=231)
+    section = cloud.check(ctx)
+    finding = next(f for f in section.findings if f.key == "cloud.login:pCloud")
+    assert fmt.when(started + 900, ctx.now) in finding.message
+    info = pcloud_info(section)
+    assert info["log"]["login_problems"] == 1 and info["log"]["login_met"] == 2
+
+
+def test_a_client_that_found_no_valid_token_at_its_start_is_not_blamed_when_the_drive_follows(machine):
+    lines = [(6, "Status: Offline"), (6, "No valid token found - showing login screen instead of main window"),
+             (22, "Failed to start filesystem, error code: -1")]
+    ctx, _ = pcloud_session(machine, lines, drive_made=21)
+    section = cloud.check(ctx)
+    keys = {f.key for f in section.findings}
+    assert "cloud.login:pCloud" not in keys and "cloud.mount:~/pCloudDrive" not in keys
 
 
 # Dropbox ----------------------------------------------------------------------------------------------

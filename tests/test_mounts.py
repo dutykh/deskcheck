@@ -3,10 +3,13 @@
 """The mount list: escapes, classes, one entry per filesystem, and paths located without a touch."""
 
 import os
+import time
 
-from conftest import DATA
+import pytest
+from conftest import DATA, mount_line
 
 from deskcheck import mounts
+from deskcheck.host import Host
 from deskcheck.mounts import MountTable
 
 
@@ -110,3 +113,38 @@ def test_the_folder_survey_knows_which_mount_points_below_home_it_must_not_enter
     assert b"/home/user/pCloudDrive" in points
     assert b"/home/user/remote" in points
     assert b"/home/user/koofr" in points
+
+
+def _mount(line):
+    found = mounts.parse(line.encode() + b"\n")
+    mounts.classify(found[0], "/home/user")
+    return found[0]
+
+
+def _stamped(root, name, epoch):
+    folder = root / "sys" / "fs" / "fuse" / "connections" / str(name)
+    folder.mkdir(parents=True)
+    os.utime(folder, (epoch, epoch))
+
+
+def test_the_making_of_a_fuse_connection_is_read_from_the_folder_the_kernel_keeps_for_it(tmp_path):
+    host = Host(root=str(tmp_path))
+    drive = _mount(mount_line(7, "0:121", "/home/user/pCloudDrive", "fuse", "pCloud.fs"))
+    assert mounts.connection_started(host, drive) is None           # a machine without the control filesystem
+    _stamped(tmp_path, 121, 1_795_000_000)
+    assert mounts.connection_started(host, drive) == 1_795_000_000
+    disk = _mount(mount_line(8, "259:2", "/", "ext4", "/dev/nvme0n1p2"))
+    _stamped(tmp_path, (259 << 20) | 2, 1_795_000_100)
+    assert mounts.connection_started(host, disk) is None            # a disk is no FUSE mount
+    fuse_disk = _mount(mount_line(9, "8:17", "/media/user/disk", "fuseblk", "/dev/sdb1"))
+    _stamped(tmp_path, (8 << 20) | 17, 1_795_000_200)
+    assert mounts.connection_started(host, fuse_disk) == 1_795_000_200   # its folder carries the whole number
+
+
+@pytest.mark.realmachine
+def test_the_fuse_connections_of_this_machine_were_made_since_it_started():
+    host = Host()
+    for mount in MountTable.read(host).mounts:
+        made = mounts.connection_started(host, mount)
+        if made is not None:
+            assert host.boot() - 5 <= made <= time.time() + 5

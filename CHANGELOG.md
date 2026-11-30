@@ -2,6 +2,10 @@
 
 # Changelog
 
+## 1.1.1, 30 November 2026
+
+A request for a new login that pCloud has met no longer stays in the report. The log of pCloud keeps errors only, so a good login leaves no line that cancels the line which asked for it, and deskcheck went on warning after the user had signed in, until the client started again. It now reads when the kernel made the connection of the drive (the control filesystem of FUSE keeps a folder for each connection, stamped when the connection is made, and the kernel serves it, so that reading it cannot hang), and counts a request only when the drive did not start after it, since a client starts its drive only after it has logged in. The report then says that the request was met and when the drive started. The same rule ends the warning that a start of the client leaves when its log says that no valid token was found while it still reported itself offline, and the drive comes up seconds later. A request that the drive started before, and a machine whose control filesystem does not tell, are judged as before.
+
 ## 1.1.0, 28 November 2026
 
 A section Firmware joins the report. It gives the version and date of the BIOS, read from the firmware tables without a password, with a notice when the BIOS is older than a year (setting `bios_notice_days`), a reminder to look at the maker's site, which deskcheck cannot see. It reads the updates that the firmware service fwupd knows of from its local list, without the network: an update its maker marks as high or critical, or one that mends a security fault, gives a warning, any other a notice, each with the command `fwupdmgr update`, and a list not refreshed for a month gives a notice with `fwupdmgr refresh`. The settings of the new section `[firmware]` switch each part off, and 110 tests check the program.
