@@ -126,7 +126,7 @@ def check(ctx) -> Section:
     ignore = cfg["ignore"]
     uuids = _uuids(ctx.host)
     entries = []
-    rows_by_key: dict[str, Row] = {}
+    forecast_targets: list[tuple[str, str, Row, dict, float]] = []
     measured: list[dict] = []
     candidates = dedupe(ctx.mounts.of_class("local", "removable", "memory"))
     pools: dict[str, list[Mount]] = {}
@@ -160,10 +160,10 @@ def check(ctx) -> Section:
         if not info["readonly"] and m["size"] > 0:
             level = ctx.graded(key, m["pct"], cfg["notice_pct"], cfg["warning_pct"], cfg["critical_pct"], margin=2)
             free_gib = m["avail"] / GIB
-            if m["size"] >= 10 * cfg["critical_free_gib"] * GIB:
+            if cfg["critical_free_gib"] > 0 and m["size"] >= 10 * cfg["critical_free_gib"] * GIB:
                 floor = ctx.graded_low(key, free_gib, None, None, cfg["critical_free_gib"], margin=0.25)
                 level = max(level, floor)
-            if m["size"] >= 10 * cfg["warning_free_gib"] * GIB:
+            if cfg["warning_free_gib"] > 0 and m["size"] >= 10 * cfg["warning_free_gib"] * GIB:
                 floor = ctx.graded_low(key, free_gib, None, cfg["warning_free_gib"], None, margin=0.5)
                 level = max(level, floor)
             if mount.klass == "removable":
@@ -196,18 +196,16 @@ def check(ctx) -> Section:
         if mount.klass == "local" and not info["readonly"] and m["size"] >= FORECAST_MIN_SIZE:
             hkey = history_key(ctx.host, mount, uuids)
             entries.append((hkey, display, m["size"], m["used"], m["avail"]))
-            rows_by_key[hkey] = row
+            forecast_targets.append((hkey, display, row, info, m["avail"]))
             info["history_key"] = hkey
         measured.append(info)
     if ctx.state.writable:
         ctx.history.record(entries, ctx.now)
     elif not ctx.history.loaded:
         ctx.history.load()
-    for hkey, display, _size, _used, avail in entries:
+    for hkey, display, row, info, avail in forecast_targets:
         trend = fit(ctx.history.series.get(hkey, []), cfg["trend_days"], cfg["trend_min_hours"],
                     cfg["trend_min_growth_gib"] * GIB)
-        row = rows_by_key[hkey]
-        info = next(i for i in measured if i.get("history_key") == hkey)
         info["trend"] = trend_json(trend)
         row.more.append(trend_text(trend, cfg))
         if trend.state == "growing" and trend.days_to_full is not None:
@@ -243,9 +241,12 @@ def check(ctx) -> Section:
         answer, status = ctx.statvfs(mount)
         if status == "ok":
             m = measure(answer)
+            ro = m["readonly"] or mount.readonly
             section.rows.append(Row(Level.OK, f"{display} ({mount.klass})",
                                     f"{mount.fstype:<6} answers; {fmt.size(m['used'])} of {fmt.size(m['size'])} used",
-                                    meter=(m["pct"], Level.OK) if m["size"] > 0 else None))
+                                    meter=(m["pct"], Level.OK) if m["size"] > 0 else None,
+                                    extra={"fstype": mount.fstype, "used": m["used"], "size": m["size"],
+                                           "avail": m["avail"], "pct": m["pct"], "readonly": ro, "inodes_text": ""}))
             other.append({"mount": display, "fstype": mount.fstype, "class": mount.klass, "answered": True,
                           "size": m["size"], "used": m["used"], "available": m["avail"]})
         else:
@@ -257,14 +258,17 @@ def check(ctx) -> Section:
     section.data = {"filesystems": measured, "other_mounts": other}
     local_rows = [i for i in measured if i.get("class") == "local" and i.get("answered")]
     usage = ", ".join(f"{i['mount']} {fmt.pct(i['used_pct'])}" for i in local_rows)
+    inodes_text = ", ".join(f"{i['mount']} {fmt.pct(i['inodes_pct'])}" for i in local_rows
+                            if i.get("inodes_pct") is not None)
+    growth_text = growth_summary(measured, cfg)
     section.summary = [
         SummaryLine("Disk space", ("disks.usage", "disks.answer"),
                     f"{usage} (notice {cfg['notice_pct']:g}, warning {cfg['warning_pct']:g}, "
-                    f"critical {cfg['critical_pct']:g} %)" if usage else "no local disk measured"),
-        SummaryLine("Inodes", ("disks.inodes",),
-                    ", ".join(f"{i['mount']} {fmt.pct(i['inodes_pct'])}" for i in local_rows
-                              if i.get("inodes_pct") is not None) or "n/a"),
-        SummaryLine("Disk growth", ("disks.fill", "disks.burst"), growth_summary(measured, cfg)),
+                    f"critical {cfg['critical_pct']:g} %)" if usage else "no local disk measured",
+                    state="" if usage else "n/a"),
+        SummaryLine("Inodes", ("disks.inodes",), inodes_text or "n/a", state="" if inodes_text else "n/a"),
+        SummaryLine("Disk growth", ("disks.fill", "disks.burst"), growth_text,
+                    state="" if growth_text != "n/a" else "n/a"),
     ]
     for info in local_rows:
         brief = f"{fmt.size(info['used'])} of {fmt.size(info['size'])}, {fmt.size(info['available'])} free"
@@ -273,7 +277,7 @@ def check(ctx) -> Section:
             brief += f"; full in {fmt.days_phrase(trend['days_to_full'])}"
         elif trend.get("state") in ("steady", "shrinking"):
             brief += f"; {trend['state']}"
-        mount_findings = [f for f in section.findings if f.key.endswith(":" + info["mount"])]
+        mount_findings = [f for f in section.findings if ":" in f.key and f.key.split(":", 1)[1] == info["mount"]]
         level = max((f.level for f in mount_findings), default=Level.OK)
         section.brief.append(Row(level, info["mount"], brief, keys=tuple(f.key for f in mount_findings),
                                  meter=(info["used_pct"], level)))

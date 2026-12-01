@@ -13,6 +13,8 @@
 
 # [general]
 # color = "auto"              # auto, always or never
+# theme = "auto"              # auto, dark, light, universal or ansi
+# unicode = "auto"            # auto, always or never
 # probe_timeout = 3.0         # seconds a mount has to answer before it is reported as stuck
 # command_timeout = 10.0      # seconds a program run by a check has to finish
 # state_dir = ""              # empty: ~/.local/state/deskcheck

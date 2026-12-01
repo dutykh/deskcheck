@@ -7,20 +7,20 @@ A health report for Linux desktops and laptops. Each time it runs, deskcheck ans
 It is the twin, for the machines on a desk, of [vpsusagecheck](https://github.com/dutykh/vpsusagecheck), which watches a server. A brief report, as it prints in a morning routine (this one from a desktop with pCloud and Dropbox, before any setting was written):
 
 ```text
-deskcheck · ASUS ROG STRIX X870E-H GAMING WIFI7 (desktop) · 10:19
-──────────────────────────────────────────────────────────────────────────────────────────────
-  Disk    /                       ███████▎░░   72 %  629 GiB of 915 GiB, 239 GiB free
-  Disk    /boot/efi               ░░░░░░░░░░  0.6 %  6.3 MiB of 1.05 GiB, 1.04 GiB free
-  Cloud   pCloud                  █████▊░░░░   58 %  running, drive answers, plan 1.16 TiB of 2 TiB
-  Cloud   Dropbox                 running, up to date
-  Space   reclaimable             8.85 GiB can be freed safely: deskcheck --free all; 4.7 GiB
-                                  more with your password (deskcheck --clean)
-──────────────────────────────────────────────────────────────────────────────────────────────
-  ● Notice    The desktop search indexer reads the cloud drive ~/pCloudDrive, which can make
+deskcheck  ·  ASUS ROG STRIX X870E-H GAMING WIFI7 (desktop)  ·  10:19
+────────────────────────────────────────────────────────────────────────────────────────────────
+  Disk    /            ━━━━━━━━╸───   72 %  629 GiB / 915 GiB, 239 GiB free
+  Disk    /boot/efi    ╸───────────  0.6 %  6.3 MiB / 1.05 GiB, 1.04 GiB free
+  Cloud   pCloud       ━━━━━━━─────   58 %  running, drive answers, plan 1.16 TiB / 2 TiB
+  Cloud   Dropbox      running, up to date
+  Space   reclaimable  8.85 GiB can be freed safely: deskcheck --free all; 4.7 GiB more with
+                       your password (deskcheck --clean)
+────────────────────────────────────────────────────────────────────────────────────────────────
+  ◆ Notice    The desktop search indexer reads the cloud drive ~/pCloudDrive, which can make
               the cloud client download its files (it holds 59,129 file watches on it; 93,740
               files it failed to read are on record).
               $ gsettings set org.freedesktop.Tracker3.Miner.Files ignored-directories "['po', 'CVS', 'core-dumps', 'lost+found', 'pCloudDrive']"
-  Overall     ● NOTICE  ·  2 notices
+  Overall  NOTICE (exit 0)  ·  2 notices
 ```
 
 The full report adds the drives, the firmware, the temperatures, every cloud client in detail, the space to free item by item, the largest and fastest-growing folders, the system, the battery of a laptop, the backups, and a summary with one line per check and the thresholds it was held against.
@@ -99,6 +99,8 @@ The checks use the programs of a usual desktop when they are there, and say so w
 | `deskcheck --json` | the same facts for other programs |
 | `deskcheck --section disks,clouds` | only some sections: disks, drives, firmware, sensors, clouds, space, folders, system, battery, backups |
 | `deskcheck --width 100` | width of the report in columns (default: terminal width) |
+| `deskcheck --theme dark` | colour palette: `auto` (default), `dark` (Tokyo Night Moon), `light` (Tokyo Night Day and paper), `universal` or `ansi` |
+| `deskcheck --ascii` | pure ASCII borders, gauges and status symbols (`--unicode=auto`, `always` or `never`) |
 | `deskcheck --scan` | survey the folders now, before the report |
 | `deskcheck --clean` | offer the clean-ups one at a time, asking before each |
 | `deskcheck --free list` | the safe items and their names |
@@ -110,7 +112,7 @@ The checks use the programs of a usual desktop when they are there, and say so w
 | `deskcheck --print-config` | the settings in force, as TOML |
 | `deskcheck --init-config` | write a commented example settings file |
 
-Colour is used only when the output is a terminal, never under `NO_COLOR` or `TERM=dumb`, unless `--color=always` asks for it. The exit code follows the monitoring convention, so that scripts and timers can act on it without reading the text:
+Colour and Unicode box drawing are used automatically only when stdout is an interactive terminal (Unicode also checks for a UTF-8 locale), never under `NO_COLOR` or `TERM=dumb`, unless `--color=always` or `--unicode=always` asks for them; redirecting to a log file or piping produces clean plain ASCII text. Under `--theme=auto`, `COLORFGBG` selects the `light` palette on a light terminal background and the `dark` Tokyo Night Moon palette otherwise, degrading smoothly from 24-bit truecolor to hand-matched 256-colour (SSH and tmux) and 16-colour ANSI. The exit code follows the monitoring convention, so that scripts and timers can act on it without reading the text:
 
 | Code | Meaning |
 |---|---|
@@ -232,9 +234,9 @@ ruff check src tests                 # the style
 uv run --group figure python docs/forecast_figure.py   # the figure of this README
 ```
 
-The tests, 138 of them (three read the machine itself and run with `uv run --group dev pytest -m realmachine`), check the mount list read correctly (spaces, escapes, names that are not valid text, btrfs subvolumes, cloud, network, AppImage and duplicate mounts); a mount that never answers reported within its time limit while the other answers are kept, a probe that survives its kill written down, and no new question sent to a mount still stuck; the survey split down to a stuck mount however deep it lies, a backup on a share looked at by a child process and multiple remote backups probed in parallel; a sleeping SATA drive raising nothing, the datasets of a ZFS pool judged together, and inode warnings shown on their disk rows; the BIOS judged by its age, and the firmware updates by what their makers say of them; the forecast exact on a disk filling 1 GiB a day, silent before three measurements over 36 hours, and the 24-hour pace taken only from a measurement 18 to 36 hours old; Dropbox's status read from a fake socket that speaks its protocol, with its refusals and silences; pCloud's log read only since the client started, and a request for a login counted only until the drive started after it, to the whole second of the log; file watches aggregated by program name and identical memory sensors deduplicated; the drives, sensors and battery read from sample files; the space to free counting only files that no environment shares, ignoring sparse apparent sizes, and no clean-up following a link; the settings refused with the key named (a file that is not text, out-of-order load thresholds and absurd numbers included), and their precedence; the alerts sent once, reminded after a day, closed by an all-clear, kept when a delivery fails, filled in one pass without double expansion, and untouched by a run of some sections; the JSON valid on awkward names; no colour codes when piped; and the exit codes 0, 1, 2 and 3.
+The tests, 152 of them (three read the machine itself and run with `uv run --group dev pytest -m realmachine`), check the mount list read correctly (spaces, escapes, names that are not valid text, btrfs subvolumes, cloud, network, AppImage and duplicate mounts); a mount that never answers reported within its time limit while the other answers are kept, a probe that survives its kill written down, and no new question sent to a mount still stuck; the survey split down to a stuck mount however deep it lies, a backup on a share looked at by a child process and multiple remote backups probed in parallel; a sleeping SATA drive raising nothing, the datasets of a ZFS pool judged together, and inode warnings shown on their disk rows; the BIOS judged by its age, and the firmware updates by what their makers say of them; the forecast exact on a disk filling 1 GiB a day, silent before three measurements over 36 hours, and the 24-hour pace taken only from a measurement 18 to 36 hours old; Dropbox's status read from a fake socket that speaks its protocol, with its refusals and silences; pCloud's log read only since the client started, and a request for a login counted only until the drive started after it, to the whole second of the log; file watches aggregated by program name and identical memory sensors deduplicated; the drives, sensors and battery read from sample files; the space to free counting only files that no environment shares, ignoring sparse apparent sizes, and no clean-up following a link; the settings refused with the key named (a file that is not text, out-of-order load thresholds and absurd numbers included), and their precedence; the alerts sent once, reminded after a day, closed by an all-clear, kept when a delivery fails, filled in one pass without double expansion, and untouched by a run of some sections; the JSON valid on awkward names; all four colour palettes across truecolor, 256-colour and 16-colour terminals, automatic light-background detection, width bounds and pure-ASCII fallback when piped; and the exit codes 0, 1, 2 and 3.
 
-The code lives in `src/deskcheck`: `cli.py` (the command), `model.py` (findings and verdicts), `run.py` and `probe.py` (programs and filesystem questions under deadlines), `mounts.py`, `procs.py`, `config.py`, `history.py` (the forecast), `alerts.py`, `render.py`, `scan.py` (the survey), `savings.py` (the space to free), and one module per check in `checks/`.
+The code lives in `src/deskcheck`: `cli.py` (the command), `model.py` (findings and verdicts), `run.py` and `probe.py` (programs and filesystem questions under deadlines), `mounts.py`, `procs.py`, `config.py`, `history.py` (the forecast), `alerts.py`, `theme.py` (palettes, terminal depth and glyphs), `render.py`, `scan.py` (the survey), `savings.py` (the space to free), and one module per check in `checks/`.
 
 ## How to cite
 

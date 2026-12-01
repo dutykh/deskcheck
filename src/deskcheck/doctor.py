@@ -41,58 +41,109 @@ PROGRAMS = [
     ("fusermount3", "unmounting a dead FUSE mount"),
 ]
 
+_LABEL_W = 10
+
+
+def _kv(out, label: str, text: str, style, width: int, *, styled: bool = False, transform=None) -> None:
+    key = style.muted(fmt.pad_right(label, _LABEL_W))
+    indent = 2 + _LABEL_W + 2
+    if styled:
+        out(f"  {key}  {text}\n")
+        return
+    wrapped = fmt.wrap_lines(style.clean(text), max(24, width - indent))
+    apply = transform if transform is not None else (lambda s: s)
+    out(f"  {key}  {apply(wrapped[0])}\n")
+    for cont in wrapped[1:]:
+        out(" " * indent + apply(cont) + "\n")
+
+
+def _mount_class_styled(klass: str, cell: str, style) -> str:
+    if klass == "local":
+        return style.level(Level.OK, cell, bold_elevated=False)
+    if klass == "cloud":
+        return style.known(cell)
+    if klass in ("network", "fuse"):
+        return style.accent(cell)
+    if klass in ("memory", "removable"):
+        return style.teal(cell)
+    return style.dim(cell)
+
 
 def run(host, cfg, state, style, width: int | None = None) -> int:
     out = sys.stdout.write
     width = render.terminal_width(width)
+    g = style.g
     label = machine.label(host)
     info = machine.describe(host, cfg.machine_name)
-    out(f"{style.bold(f'deskcheck {__version__}')}  {style.dim('·')}  Python {sys.version.split()[0]}  "
-        f"{style.dim('·')}  machine diagnosis\n")
-    out(render.banner_rule(style, width, heavy=True) + "\n\n")
+    model_str = f"{info['model']} ({info['chassis']})" if info.get("chassis") else info["model"]
+    who = info.get("name") or info.get("hostname") or ""
+    sub_parts = [f"Python {sys.version.split()[0]}", model_str]
+    for line in render.header_card("deskcheck", f"v{__version__}", who, "machine diagnosis", sub_parts, style, width):
+        out(line + "\n")
+    out("\n")
 
     out(render.section_rule("Machine", info["chassis"], style, width) + "\n")
-    out(f"  {style.dim('model     ')}  {style.bold(info['model'])} ({info['chassis']})\n")
-    out(f"  {style.dim('system    ')}  {info['os']} · kernel {info['kernel']} · host {info['hostname']}\n")
+    _kv(out, "model", f"{style.bold(style.clean(info['model']))} {style.muted('(' + info['chassis'] + ')')}",
+        style, width, styled=True)
+    sys_text = f"{info['os']} {g.sep} kernel {info['kernel']} {g.sep} host {info['hostname']}"
+    _kv(out, "system", sys_text, style, width)
     if label:
-        table_hint = f'(machine table: [machine."{label}"])'
-        out(f"  {style.dim('label     ')}  {style.bold(label)}  {style.dim(table_hint)}\n")
+        table_hint = f'[machine."{label}"]'
+        line_plain = f"{label}  (machine table: {table_hint})"
+        if 2 + _LABEL_W + 2 + fmt.display_width(line_plain) <= width:
+            _kv(out, "label",
+                f"{style.bold(label)}  {style.muted('(machine table: ')}{style.teal(table_hint)}{style.muted(')')}",
+                style, width, styled=True)
+        else:
+            _kv(out, "label", style.bold(label), style, width, styled=True)
+            out(" " * (2 + _LABEL_W + 2)
+                + f"{style.muted('machine table: ')}{style.teal(table_hint)}\n")
         if cfg.machine_name:
-            out(f"  {style.dim('named     ')}  {cfg.machine_name}\n")
+            _kv(out, "named", cfg.machine_name, style, width)
     else:
-        out(f"  {style.dim('label     ')}  "
-            + style.dim("no machine identifier (/etc/machine-id), so no per-machine table") + "\n")
+        _kv(out, "label", "no machine identifier (/etc/machine-id), so no per-machine table",
+            style, width, transform=style.muted)
 
     out("\n" + render.section_rule("Settings and state", "", style, width) + "\n")
     path, _named = config.config_path(host.env, host.home)
     where = fmt.home_path(cfg.file, host.home) if cfg.file else (
         f"defaults (no file at {fmt.home_path(path, host.home)})")
-    out(f"  {style.dim('settings  ')}  {where}\n")
-    state_status = style.level(Level.OK, "✓ writable") if state.writable else (
-        style.level(Level.WARNING, "▲ NOT writable: " + state.problem))
-    out(f"  {style.dim('state     ')}  {fmt.home_path(str(state.path), host.home)}  {state_status}\n")
+    _kv(out, "settings", where, style, width)
+    state_path = style.clean(fmt.home_path(str(state.path), host.home))
+    state_badge = (style.level(Level.OK, f"{g.ok} writable") if state.writable
+                   else style.level(Level.WARNING, f"{g.warn} NOT writable: {style.clean(state.problem)}"))
+    indent = 2 + _LABEL_W + 2
+    if indent + fmt.display_width(state_path) + 2 + fmt.display_width(state_badge) <= width:
+        _kv(out, "state", f"{state_path}  {state_badge}", style, width, styled=True)
+    else:
+        _kv(out, "state", state_path, style, width)
+        out(" " * indent + state_badge + "\n")
+    _kv(out, "display", style.describe(), style, width)
     lines = state.read_lines(HISTORY)
-    out(f"  {style.dim('history   ')}  {fmt.plural(len(lines), 'measurement')}\n")
+    _kv(out, "history", fmt.plural(len(lines), "measurement"), style, width)
     survey = scan.load(state)
     if survey and survey.get("finished"):
-        out(f"  {style.dim('survey    ')}  {fmt.when(float(survey['finished']), host.now())} "
-            f"({survey.get('status') or 'unknown'})\n")
+        _kv(out, "survey",
+            f"{fmt.when(float(survey['finished']), host.now())} ({survey.get('status') or 'unknown'})",
+            style, width)
     else:
-        out(f"  {style.dim('survey    ')}  " + style.dim("none yet (deskcheck --scan runs one)") + "\n")
+        _kv(out, "survey", "none yet (deskcheck --scan runs one)", style, width, transform=style.muted)
 
     out("\n" + render.section_rule("Mounts", "", style, width) + "\n")
     mounts = MountTable.read(host)
     visible_mounts = [m for m in mounts.visible() if m.klass != "pseudo"]
-    point_w = min(32, max((fmt.display_width(fmt.home_path(m.point, host.home)) for m in visible_mounts), default=8))
+    point_w = min(32, max((fmt.display_width(style.clean(fmt.home_path(m.point, host.home)))
+                           for m in visible_mounts), default=8))
     for mount in visible_mounts:
         extra = f", {mount.provider}" if mount.provider else ""
-        point = fmt.pad_right(fmt.home_path(mount.point, host.home), point_w)
-        cls_cell = f"{mount.klass:<10}"
+        point_raw = style.clean(fmt.home_path(mount.point, host.home))
+        point = fmt.pad_right(point_raw, point_w)
+        cls_cell = fmt.pad_right(mount.klass, _LABEL_W)
+        meta = f"({mount.fstype}{extra})"
         if mount.klass == "appimage":
-            out(f"  {style.dim(cls_cell)}  {style.dim(point)}  {style.dim(f'({mount.fstype}{extra})')}\n")
+            out(f"  {style.dim(cls_cell)}  {style.dim(point)}  {style.dim(meta)}\n")
         else:
-            kind_style = "safe" if mount.klass == "local" else ("review" if mount.klass == "cloud" else "largest")
-            out(f"  {style.tag(kind_style, cls_cell)}  {point}  {style.dim(f'({mount.fstype}{extra})')}\n")
+            out(f"  {_mount_class_styled(mount.klass, cls_cell, style)}  {point}  {style.muted(meta)}\n")
 
     out("\n" + render.section_rule("Cloud clients", "", style, width) + "\n")
     procs = ProcTable.read(host, mounts)
@@ -106,36 +157,42 @@ def run(host, cfg, state, style, width: int | None = None) -> int:
     for spec in found:
         how = {"running": "its program runs", "autostart": "it starts with the session",
                "mounted": "its drive is mounted", "settings": "described in the settings"}.get(spec.get("found"), "")
-        out(f"  {style.level(Level.OK, '✓')} {style.bold(spec['name'])} "
-            f"{style.dim('(' + spec['kind'] + ')')}  {how}\n")
+        out(f"  {style.level(Level.OK, g.ok)} {style.bold(style.clean(spec['name']))} "
+            f"{style.muted('(' + spec['kind'] + ')')}  {how}\n")
     if not found:
-        out("  " + style.dim("none found") + "\n")
+        out("  " + style.muted("none found") + "\n")
 
     n_found = sum(1 for prog, _p in PROGRAMS if host.program(prog))
     out("\n" + render.section_rule("Programs used", f"{n_found} of {len(PROGRAMS)} found", style, width) + "\n")
+    prog_indent = 2 + 9 + 2 + 12 + 2
     for program, purpose in PROGRAMS:
         where_bin = host.program(program)
+        wrapped = fmt.wrap_lines(style.clean(purpose), max(24, width - prog_indent))
         if where_bin:
-            mark = style.level(Level.OK, "✓ found  ")
-            out(f"  {mark}  {style.bold(f'{program:<12}')}  {purpose}\n")
+            mark = style.level(Level.OK, fmt.pad_right(f"{g.ok} found", 9))
+            out(f"  {mark}  {style.bold(f'{program:<12}')}  {wrapped[0]}\n")
+            for cont in wrapped[1:]:
+                out(" " * prog_indent + cont + "\n")
         else:
-            mark = style.dim("· missing")
-            out(f"  {mark}  {style.dim(f'{program:<12}')}  {style.dim(purpose)}\n")
+            mark = style.dim(fmt.pad_right(f"{g.na} missing", 9))
+            out(f"  {mark}  {style.dim(f'{program:<12}')}  {style.dim(wrapped[0])}\n")
+            for cont in wrapped[1:]:
+                out(" " * prog_indent + style.dim(cont) + "\n")
 
     out("\n" + render.section_rule("Capabilities", "", style, width) + "\n")
     sensors_ok = os.path.isdir(host.path("sys", "class", "hwmon"))
     apt_check = os.path.exists(host.path("usr", "lib", "update-notifier", "apt-check"))
-    out(f"  {style.level(Level.OK, '✓') if sensors_ok else style.dim('·')} "
-        f"{'temperature sensors readable' if sensors_ok else style.dim('no temperature sensors')}\n")
-    out(f"  {style.level(Level.OK, '✓') if apt_check else style.dim('·')} "
-        f"{'Ubuntu update counter (apt-check) available' if apt_check else style.dim('no apt-check')}\n")
+    out(f"  {style.level(Level.OK, g.ok) if sensors_ok else style.dim(g.na)} "
+        f"{'temperature sensors readable' if sensors_ok else style.muted('no temperature sensors')}\n")
+    out(f"  {style.level(Level.OK, g.ok) if apt_check else style.dim(g.na)} "
+        f"{'Ubuntu update counter (apt-check) available' if apt_check else style.muted('no apt-check')}\n")
     preset = cfg["notify"]["preset"]
     if preset == "none":
-        out(f"  {style.dim('·')} {style.dim('alerts: none configured ([notify] preset)')}\n")
+        out(f"  {style.dim(g.na)} {style.muted('alerts: none configured ([notify] preset)')}\n")
     else:
         alert_bin = alert_program(cfg)
         has_bin = bool(host.program(alert_bin))
-        mark = style.level(Level.OK, "✓") if has_bin else style.level(Level.WARNING, "▲")
+        mark = style.level(Level.OK, g.ok) if has_bin else style.level(Level.WARNING, g.warn)
         detail = "program found" if has_bin else style.level(Level.WARNING, "PROGRAM MISSING")
         out(f"  {mark} alerts: {preset} ({detail})\n")
     return 0

@@ -88,6 +88,7 @@ def test_the_password_items_are_sized_from_the_system_commands(machine, monkeypa
     items = {i.id: i for i in savings.password_items(machine.host(), run, 200)}
     assert items["snaps"].extra["revisions"] == [("firefox", "9228")]
     assert items["journal"].size == int(GIB - 200 * MIB)
+    assert items["journal"].command == "sudo journalctl --vacuum-size 200M"
     assert items["autoremove"].size == 235000 * 1024 and items["autoremove"].action == "apt-autoremove"
 
 
@@ -209,7 +210,7 @@ def test_fill_parents_does_not_bleed_across_sibling_prefixes():
 def test_problems_report_and_strict_section_and_free_parsing(tmp_path):
     report = report_with(Finding("disks.usage:/", Level.WARNING, "/ is 92 % full.", command="deskcheck --free all"))
     out = render.problems_report(report, render.Style(False), width=88)
-    assert "WHAT NEEDS ATTENTION" in out and "/ is 92 % full." in out and "$ deskcheck --free all" in out
+    assert "What Needs Attention" in out and "/ is 92 % full." in out and "$ deskcheck --free all" in out
     clean = report_with()
     assert "Everything checked is in order." in render.problems_report(clean, render.Style(False), width=88)
     assert deskcheck("--section", ",", tmp_path=tmp_path).returncode == 3

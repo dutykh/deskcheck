@@ -24,6 +24,7 @@ from deskcheck.mounts import MountTable
 from deskcheck.probe import Prober
 from deskcheck.procs import ProcTable
 from deskcheck.state import State, default_dir
+from deskcheck.theme import THEMES, UNICODE_MODES
 
 SECTIONS = [ident for ident, _title, _fn in all_checks()]
 
@@ -67,6 +68,11 @@ def build_parser() -> Parser:
     out.add_argument("--color", metavar="WHEN", choices=("auto", "always", "never"),
                      help="colour: auto (default), always or never")
     out.add_argument("--no-color", action="store_true", help="the same as --color=never")
+    out.add_argument("--theme", metavar="NAME", choices=THEMES,
+                     help="colour palette: auto (default), dark, light, universal or ansi")
+    out.add_argument("--unicode", metavar="WHEN", choices=UNICODE_MODES,
+                     help="box drawing and hairline gauges: auto (default), always or never")
+    out.add_argument("--ascii", action="store_true", help="the same as --unicode=never")
     out.add_argument("-q", "--quiet", action="store_true", help="print nothing (with --notify)")
     out.add_argument("--debug", action="store_true", help="show the details of a check that failed")
     survey = p.add_argument_group("the survey of the folders")
@@ -214,6 +220,12 @@ def _main(argv: list[str] | None) -> int:
     if args.version:
         print(f"deskcheck {__version__}")
         return 0
+    if args.width is not None and args.width < 56:
+        return usage("--width must be at least 56 columns", args.json)
+    if args.clean and args.free is not None:
+        return usage("--clean and --free go one at a time", args.json)
+    if args.brief and args.problems:
+        return usage("--brief and --problems go one at a time", args.json)
     if os.geteuid() == 0:
         return usage("deskcheck reports on the desktop of a user: run it as that user, not as root", args.json)
     host = Host()
@@ -222,6 +234,12 @@ def _main(argv: list[str] | None) -> int:
         overrides["general.color"] = args.color
     if args.no_color:
         overrides["general.color"] = "never"
+    if args.theme:
+        overrides["general.theme"] = args.theme
+    if args.unicode:
+        overrides["general.unicode"] = args.unicode
+    if args.ascii:
+        overrides["general.unicode"] = "never"
     try:
         cfg = config.load(host.env, host.home, machine.label(host), explicit=args.config, overrides=overrides)
     except config.ConfigError as err:
@@ -232,10 +250,9 @@ def _main(argv: list[str] | None) -> int:
     if args.init_config:
         from deskcheck import doctor
         return doctor.init_config(host)
-    style = render.Style(render.use_color(cfg["general"]["color"], sys.stdout, host.env))
+    style = render.Style.from_env(cfg["general"]["color"], cfg["general"]["theme"], cfg["general"]["unicode"],
+                                  sys.stdout, host.env)
     state = make_state(cfg, host)
-    if args.width is not None and args.width < 56:
-        return usage("--width must be at least 56 columns", args.json)
     if args.doctor:
         from deskcheck import doctor
         return doctor.run(host, cfg, state, style, width=args.width)
@@ -243,8 +260,6 @@ def _main(argv: list[str] | None) -> int:
         return scan.refresh(host, cfg, state, quiet=True)
     if args.clean or args.free is not None:
         from deskcheck import savings
-        if args.clean and args.free is not None:
-            return usage("--clean and --free go one at a time", args.json)
         if args.clean and args.yes:
             args.free, args.clean = "all", False
         return savings.act(host, cfg, state, style, clean=args.clean, free=args.free, dry_run=args.dry_run,

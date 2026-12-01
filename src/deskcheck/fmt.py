@@ -18,6 +18,17 @@ import unicodedata
 _UNITS = ("B", "KiB", "MiB", "GiB", "TiB", "PiB")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _PARTIAL_BLOCKS = ("", "▏", "▎", "▍", "▌", "▋", "▊", "▉")
+_ASCII_MAP = (
+    (" °C", " C"),
+    ("°C", "C"),
+    ("·", "|"),
+    ("→", "->"),
+    ("−", "-"),
+    ("–", "-"),
+    ("…", "..."),
+    ("⩽", "<="),
+    ("⩾", ">="),
+)
 
 
 def size(n: float | int | None) -> str:
@@ -252,6 +263,55 @@ def bar(percent: float, width: int = 12) -> tuple[str, str]:
     filled = "█" * full + _PARTIAL_BLOCKS[rem]
     track = "░" * max(0, width - len(filled))
     return filled, track
+
+
+def gauge(percent: float, width: int = 16, unicode: bool = True) -> tuple[str, str, str, str]:
+    """Return ``(prefix, filled, empty, suffix)`` for a hairline (or ASCII) gauge of exact ``width``."""
+    raw = float(percent) if percent is not None and math.isfinite(float(percent)) else 0.0
+    clamped = max(0.0, min(100.0, raw))
+    if unicode:
+        exact = (clamped / 100.0) * width
+        full = int(exact)
+        rem = exact - full
+        half = 1 if ((clamped > 0.0 and full == 0) or (rem >= 0.45 and full < width)) else 0
+        empty = max(0, width - full - half)
+        return "", "━" * full + "╸" * half, "─" * empty, ""
+    inner = max(1, width - 2)
+    full = int(round((clamped / 100.0) * inner))
+    if clamped > 0.0 and full == 0:
+        full = 1
+    full = min(inner, full)
+    return "[", "#" * full, "." * (inner - full), "]"
+
+
+def truncate(value: str, width: int, unicode: bool = True) -> str:
+    """Truncate plain text to at most ``width`` display columns, appending an ellipsis when needed."""
+    if width <= 0:
+        return ""
+    if display_width(value) <= width:
+        return value
+    ell = "…" if unicode else "..."
+    ell_w = display_width(ell)
+    if width <= ell_w:
+        return ell[:width]
+    limit = width - ell_w
+    out: list[str] = []
+    used = 0
+    for ch in value:
+        cw = 0 if unicodedata.combining(ch) else (2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1)
+        if used + cw > limit:
+            break
+        out.append(ch)
+        used += cw
+    return "".join(out).rstrip() + ell
+
+
+def ascii_text(value: str) -> str:
+    """Convert common display symbols to plain 7-bit ASCII for piped logs and ``--ascii``."""
+    out = value
+    for src, dst in _ASCII_MAP:
+        out = out.replace(src, dst)
+    return out
 
 
 def join_words(items: list[str], last: str = "and") -> str:

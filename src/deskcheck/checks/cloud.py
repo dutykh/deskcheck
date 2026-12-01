@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import fnmatch
 import json
+import math
 import os
 import re
 
@@ -283,8 +284,10 @@ def inspect_client(ctx, section, spec, covered) -> dict:
             used, total = float(data["used"]), float(data["total"])
         except (TypeError, KeyError, ValueError):
             used = total = None
-        if used is None or not total:
-            why = result.describe() if not result.ok else "no used and total in its answer"
+        valid_quota = (used is not None and total is not None
+                       and math.isfinite(used) and math.isfinite(total) and total > 0 and used >= 0)
+        if not valid_quota:
+            why = result.describe() if not result.ok else "no valid used and total in its answer"
             section.add(f"cloud.quota:{name}", Level.NOTICE, f"The space of {name} could not be read ({why}).")
             level = max(level, Level.NOTICE)
             parts.append("plan unknown")
@@ -503,7 +506,7 @@ def inspect_watches(ctx, section) -> dict | None:
         ])
         word = "watch instances" if kind == "instances" else "file watches"
         parts.append(f"{word} {used:,} of {top:,} ({fmt.pct(pct)})")
-        meters.append((word, pct, step, f"{used:,} of {top:,}"))
+        meters.append((word, pct, step, f"{used:,} of {top:,}", key))
         out[f"{kind}_pct"] = round(pct, 1)
         if step > Level.OK:
             detail = f"; the most: {users}" if users else ""

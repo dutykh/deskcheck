@@ -235,8 +235,10 @@ def password_items(host, run, keep_mib: float) -> list[Item]:
             used = float(match.group(1)) * scale
             extra = used - keep_mib * MIB
             if extra > 0:
+                # Space form (--vacuum-size SIZE), not --vacuum-size=SIZE: sudo-rs forbids a
+                # wildcard inside one argument, so passwordless sudoers matches the next word.
                 items.append(Item("journal", f"system journal beyond {keep_mib:g} MiB", "password", None, int(extra),
-                                  command=f"sudo journalctl --vacuum-size={keep_mib:g}M", action="journal-vacuum"))
+                                  command=f"sudo journalctl --vacuum-size {keep_mib:g}M", action="journal-vacuum"))
     archives = host.path("var", "cache", "apt", "archives")
     try:
         debs = [os.path.join(archives, n) for n in os.listdir(archives) if n.endswith(".deb")]
@@ -465,9 +467,9 @@ def do(item: Item, home: str, interactive: bool) -> bool:
             ok = _call([*_sudo(interactive), "snap", "remove", name, f"--revision={rev}"], interactive) and ok
         return ok
     if action == "journal-vacuum":
-        match = re.search(r"--vacuum-size=(\S+)", item.command)
-        return _call([*_sudo(interactive), "journalctl", f"--vacuum-size={match.group(1) if match else '200M'}"],
-                     interactive)
+        match = re.search(r"--vacuum-size[= ](\S+)", item.command)
+        size = match.group(1) if match else "200M"
+        return _call([*_sudo(interactive), "journalctl", "--vacuum-size", size], interactive)
     if action == "apt-clean":
         return _call([*_sudo(interactive), "apt-get", "clean"], interactive)
     if action == "apt-autoremove":
@@ -489,13 +491,28 @@ def _free_bytes(path: str | None) -> int | None:
 
 def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool, width: int | None = None) -> int:
     """The modes --clean and --free."""
+    from deskcheck import render
     from deskcheck import run as runmod
+    from deskcheck.model import Level
+    from deskcheck.mounts import MountTable
+
+    wanted: list[str] | None = None
+    is_list = False
+    if free is not None:
+        if free.strip().lower() == "list":
+            is_list = True
+        else:
+            wanted = [w.strip() for w in re.split(r"[,\s]+", free) if w.strip()]
+            if not wanted:
+                print("deskcheck: --free needs 'list', 'all' or item names", file=sys.stderr)
+                return 3
+    elif clean and not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("deskcheck: --clean asks before each item and needs a terminal; use --free instead",
+              file=sys.stderr)
+        return 3
 
     def run(argv, timeout, **kwargs):
         return runmod.run(argv, timeout=timeout, env=host.env, **kwargs)
-
-    from deskcheck import render
-    from deskcheck.mounts import MountTable
 
     table = MountTable.read(host)
     runmod.UNSAFE_PREFIXES[:] = table.unsafe_points()
@@ -509,31 +526,37 @@ def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool, w
     password = sorted([i for i in extra if i.kind == "password" and (i.size or 0) >= minimum],
                       key=lambda i: -(i.size or 0))
     cols = render.terminal_width(width)
-    if free is not None and free.strip().lower() == "list":
+    g = style.g
+    if is_list:
         safe_total = sum(i.size or 0 for i in safe)
         pwd_total = sum(i.size or 0 for i in password)
-        print(render.section_rule("SAFE TO FREE", f"total {fmt.size(safe_total)}  ·  deskcheck --free NAME or all",
+        sep = f"  {g.sep}  "
+        print(render.section_rule("SAFE TO FREE", f"total {fmt.size(safe_total)}{sep}deskcheck --free NAME or all",
                                   style, cols))
-        id_width = max((len(i.id) for i in safe + password), default=12)
+        id_width = max((fmt.display_width(i.id) for i in safe + password), default=12)
+        title_indent = 2 + id_width + 2 + 10 + 2
         for item in safe:
             approx = "+" if not item.complete else " "
-            print(f"  {style.tag('safe', f'{item.id:<{id_width}}')}  "
-                  f"{style.bold(f'{fmt.size(item.size):>9}')}{approx}  {item.title}")
+            size_col = fmt.pad_left(fmt.size(item.size), 9) + approx
+            wrapped = fmt.wrap_lines(style.clean(item.title), max(24, cols - title_indent))
+            print(f"  {style.teal(fmt.pad_right(item.id, id_width))}  {style.bold(size_col)}  {wrapped[0]}")
+            for cont in wrapped[1:]:
+                print(" " * title_indent + cont)
         if not safe:
-            print("  " + style.dim("nothing worth freeing"))
+            print("  " + style.muted("nothing worth freeing"))
         if password:
             print()
-            print(render.section_rule("NEEDING YOUR PASSWORD", f"total {fmt.size(pwd_total)}  ·  deskcheck --clean",
+            print(render.section_rule("NEEDING YOUR PASSWORD", f"total {fmt.size(pwd_total)}{sep}deskcheck --clean",
                                       style, cols))
             for item in password:
-                print(f"  {style.tag('password', f'{item.id:<{id_width}}')}  "
-                      f"{style.bold(f'{fmt.size(item.size):>9}')}   {item.title}")
+                size_col = fmt.pad_left(fmt.size(item.size), 9) + " "
+                wrapped = fmt.wrap_lines(style.clean(item.title), max(24, cols - title_indent))
+                print(f"  {style.level(Level.NOTICE, fmt.pad_right(item.id, id_width), bold_elevated=False)}  "
+                      f"{style.bold(size_col)}  {wrapped[0]}")
+                for cont in wrapped[1:]:
+                    print(" " * title_indent + cont)
         return 0
-    if free is not None:
-        wanted = [w.strip() for w in re.split(r"[,\s]+", free) if w.strip()]
-        if not wanted:
-            print("deskcheck: --free needs 'list', 'all' or item names", file=sys.stderr)
-            return 3
+    if wanted is not None:
         by_id = {i.id: i for i in safe}
         refused = [w for w in wanted if any(w == i.id for i in password)]
         if refused:
@@ -553,15 +576,13 @@ def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool, w
                     return 3
             chosen = [by_id[w] for w in wanted if w in by_id]
         return _run_items(chosen, host.home, interactive=False, dry_run=dry_run, style=style, state=state)
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print("deskcheck: --clean asks before each item and needs a terminal; use --free instead",
-              file=sys.stderr)
-        return 3
     chosen = []
     for item in safe + password:
-        tag = style.tag("password", "needs your password") if item.kind == "password" else style.tag("safe", "safe")
-        print(f"\n{style.bold(item.title)}  ·  {style.bold(fmt.size(item.size))} ({tag})\n"
-              f"  {style.command('$ ' + item.command)}")
+        tag = (style.level(Level.NOTICE, "needs your password", bold_elevated=False)
+               if item.kind == "password" else style.level(Level.OK, "safe", bold_elevated=False))
+        print(f"\n{style.bold(style.clean(item.title))}  {style.muted(g.sep)}  "
+              f"{style.bold(fmt.size(item.size))} ({tag})\n"
+              f"  {style.command('$ ' + style.clean(item.command))}")
         if dry_run:
             continue
         try:
@@ -576,23 +597,28 @@ def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool, w
 
 
 def _run_items(items: list[Item], home: str, interactive: bool, dry_run: bool, style, state=None) -> int:
+    from deskcheck.model import Level
+
+    g = style.g
     failed = 0
     freed: list[str] = []
     before = _free_bytes(home)
     for item in items:
+        size_s = fmt.pad_left(fmt.size(item.size), 9)
         if dry_run:
-            print(f"  {style.dim('would free')} {style.bold(item.id)}  {fmt.size(item.size):>9}  {item.title}")
-            print(f"             {style.dim('$ ' + item.command)}")
+            print(f"  {style.muted('would free')} {style.teal(item.id)}  {style.bold(size_s)}  "
+                  f"{style.clean(item.title)}")
+            print(f"             {style.command('$ ' + style.clean(item.command))}")
             continue
-        print(f"  {style.dim('freeing')} {style.bold(item.id)}  {item.title}")
+        print(f"  {style.muted('freeing')} {style.teal(item.id)}  {style.clean(item.title)}")
         if do(item, home, interactive):
             freed.append(item.id)
-            print(f"  {style.tag('safe', '✓ freed')} {item.id}")
+            print(f"  {style.level(Level.OK, f'{g.ok} freed')} {item.id}")
         else:
             failed += 1
-            print(f"  {style.tag('critical', '✖ failed')} {item.id}")
+            print(f"  {style.level(Level.CRITICAL, f'{g.crit} failed')} {item.id}")
             if item.kind == "password":
-                print(f"    to do it yourself: {style.command(item.command)}")
+                print(f"    to do it yourself: {style.command(style.clean(item.command))}")
     if freed and state is not None:
         # The sizes of the last survey no longer hold for what was just freed.
         survey = state.read_json("scan.json", None)
@@ -604,5 +630,6 @@ def _run_items(items: list[Item], home: str, interactive: bool, dry_run: bool, s
     if not dry_run and before is not None and after is not None and items:
         gained = after - before
         delta = f" (+{fmt.size(gained)})" if gained > 0 else ""
-        print(f"\nFree space on the disk of the home folder: {fmt.size(before)} → {style.bold(fmt.size(after))}{delta}")
+        print(f"\nFree space on the disk of the home folder: {fmt.size(before)} {g.arrow} "
+              f"{style.bold(fmt.size(after))}{delta}")
     return 1 if failed else 0

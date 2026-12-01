@@ -156,9 +156,11 @@ def check(ctx) -> Section:
     section.data = data
     section.summary = [
         SummaryLine("Memory", ("system.memory", "system.swap"),
-                    f"{fmt.pct(data['memory']['used_pct'])} in use; swap {swap_text}" if "memory" in data else "n/a"),
+                    f"{fmt.pct(data['memory']['used_pct'])} in use; swap {swap_text}" if "memory" in data else "n/a",
+                    state="" if "memory" in data else "n/a"),
         SummaryLine("Restart", ("system.reboot", "system.kernel"), data.get("restart_text", "not needed")),
-        SummaryLine("Services", ("system.unit",), data.get("units_text", "n/a")),
+        SummaryLine("Services", ("system.unit",), data.get("units_text", "n/a"),
+                    state="" if "units" in data else "n/a"),
         SummaryLine("Clock", ("system.time",), data.get("clock_text", "n/a"), state="" if "clock" in data else "n/a"),
         SummaryLine("Updates", ("system.updates", "system.security"), data.get("updates_text", "n/a"),
                     state="" if "updates" in data else ("off" if not cfg["updates"] else "n/a")),
@@ -251,7 +253,7 @@ def _updates(ctx, section, data) -> None:
     result = ctx.run([checker], timeout=30)
     if not result.ok:
         return
-    match = re.search(r"(\d+);(\d+)", result.errtext + result.text)
+    match = re.search(r"(?m)^\s*(\d+);(\d+)\s*$", result.errtext + "\n" + result.text)
     if not match:
         return
     pending, security = int(match.group(1)), int(match.group(2))

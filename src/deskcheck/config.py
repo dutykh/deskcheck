@@ -25,6 +25,7 @@ from typing import Any
 
 from deskcheck import fmt
 from deskcheck.model import Ack, Level
+from deskcheck.theme import THEMES, UNICODE_MODES
 
 
 class ConfigError(Exception):
@@ -48,6 +49,9 @@ def _pct(default: float, text: str) -> Opt:
 SCHEMA: dict[str, dict[str, Opt]] = {
     "general": {
         "color": Opt("choice", "auto", "colour: auto, always or never", choices=("auto", "always", "never")),
+        "theme": Opt("choice", "auto", "colour palette: auto, dark, light, universal or ansi", choices=THEMES),
+        "unicode": Opt("choice", "auto", "Unicode box drawing and gauges: auto, always or never",
+                       choices=UNICODE_MODES),
         "probe_timeout": Opt("float", 3.0, "seconds a mount has to answer", 0.2, 120),
         "command_timeout": Opt("float", 10.0, "seconds a program run by a check has to finish", 0.5, 600),
         "state_dir": Opt("str", "", "folder of the history and memories (empty: ~/.local/state/deskcheck)"),
