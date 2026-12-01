@@ -14,7 +14,7 @@ import argparse
 import os
 import sys
 
-from deskcheck import __version__, config, fmt, machine, render, scan
+from deskcheck import __version__, config, fmt, help_screen, machine, render, scan
 from deskcheck import run as runmod
 from deskcheck.checks import PREVIOUS, Context, all_checks, guarded, prefetch_all, probe_mounts
 from deskcheck.history import History
@@ -28,18 +28,7 @@ from deskcheck.theme import THEMES, UNICODE_MODES
 
 SECTIONS = [ident for ident, _title, _fn in all_checks()]
 
-EPILOG = """\
-exit codes:
-  0  nothing crossed a warning threshold (notices included)
-  1  at least one warning
-  2  at least one critical problem
-  3  a mistake in the command or in the settings
-
-settings: ~/.config/deskcheck/config.toml (or $DESKCHECK_CONFIG); every setting can also be
-given as an environment variable DESKCHECK_SECTION__KEY, for example
-  DESKCHECK_DISKS__WARNING_PCT=85 deskcheck --brief
-deskcheck --init-config writes a commented example; deskcheck --print-config shows them all.
-"""
+_VALUE_LONG_OPTS = frozenset({"--section", "--width", "--color", "--theme", "--unicode", "--free", "--config"})
 
 
 class UsageError(Exception):
@@ -50,13 +39,16 @@ class Parser(argparse.ArgumentParser):
     def error(self, message: str):  # argparse would exit 2, which means CRITICAL to a monitor
         raise UsageError(message)
 
+    def format_help(self) -> str:
+        return help_screen.render_short_help(self)
+
 
 def build_parser() -> Parser:
-    p = Parser(prog="deskcheck", formatter_class=argparse.RawDescriptionHelpFormatter, epilog=EPILOG,
+    p = Parser(prog="deskcheck", add_help=False,
                description="A health report for Linux desktops and laptops: disks and when they fill, "
                            "cloud sync clients, drive health, space that can be freed, and the rest "
                            "of the machine.")
-    out = p.add_argument_group("what to print")
+    out = p.add_argument_group("What to Print")
     out.add_argument("--brief", action="store_true", help="a dozen lines: disks, clouds, space, problems")
     out.add_argument("-p", "--problems", action="store_true",
                      help="only what needs attention, with the overall verdict")
@@ -64,37 +56,111 @@ def build_parser() -> Parser:
     out.add_argument("--section", metavar="NAMES",
                      help="only these sections, separated by commas: " + ", ".join(SECTIONS))
     out.add_argument("--width", metavar="COLS", type=int,
-                     help="width of the report in columns (default: terminal width)")
-    out.add_argument("--color", metavar="WHEN", choices=("auto", "always", "never"),
-                     help="colour: auto (default), always or never")
-    out.add_argument("--no-color", action="store_true", help="the same as --color=never")
-    out.add_argument("--theme", metavar="NAME", choices=THEMES,
-                     help="colour palette: auto (default), dark, light, universal or ansi")
-    out.add_argument("--unicode", metavar="WHEN", choices=UNICODE_MODES,
-                     help="box drawing and hairline gauges: auto (default), always or never")
-    out.add_argument("--ascii", action="store_true", help="the same as --unicode=never")
+                     help="width of the report in columns (default: terminal width, min 56)")
     out.add_argument("-q", "--quiet", action="store_true", help="print nothing (with --notify)")
     out.add_argument("--debug", action="store_true", help="show the details of a check that failed")
-    survey = p.add_argument_group("the survey of the folders")
+    look = p.add_argument_group("Appearance")
+    look.add_argument("--theme", metavar="NAME", choices=THEMES,
+                      help="colour palette: auto (default), dark, light, universal or ansi")
+    look.add_argument("--color", metavar="WHEN", choices=("auto", "always", "never"),
+                      help="colour: auto (default), always or never")
+    look.add_argument("--no-color", action="store_true", help="the same as --color=never")
+    look.add_argument("--unicode", metavar="WHEN", choices=UNICODE_MODES,
+                      help="box drawing and hairline gauges: auto (default), always or never")
+    look.add_argument("--ascii", action="store_true", help="the same as --unicode=never")
+    survey = p.add_argument_group("Folder Survey")
     survey.add_argument("--scan", action="store_true", help="survey the folders now, before the report")
     survey.add_argument("--no-scan", action="store_true", help="never start a survey, not even in the background")
     survey.add_argument("--scan-only", action="store_true", help=argparse.SUPPRESS)
-    space = p.add_argument_group("freeing space")
+    space = p.add_argument_group("Freeing Space")
     space.add_argument("--clean", action="store_true", help="offer the safe clean-ups one at a time")
     space.add_argument("--free", metavar="WHAT",
-                       help="free safe items without questions: list, all, or names separated by commas")
+                       help="free safe items without asking: list, all, or comma-separated names")
     space.add_argument("--dry-run", action="store_true", help="with --clean or --free: say what would be done")
     space.add_argument("-y", "--yes", action="store_true", help="with --clean: no questions (as --free all)")
-    alerts = p.add_argument_group("alerts")
+    alerts = p.add_argument_group("Alerts")
     alerts.add_argument("--notify", action="store_true", help="send an alert when something new needs attention")
     alerts.add_argument("--notify-test", action="store_true", help="send a test message and the current state")
-    setup = p.add_argument_group("settings and diagnosis")
+    setup = p.add_argument_group("Settings & Diagnosis")
     setup.add_argument("--config", metavar="FILE", help="read the settings from this file")
     setup.add_argument("--print-config", action="store_true", help="print the settings in force, as TOML")
     setup.add_argument("--init-config", action="store_true", help="write a commented example settings file")
     setup.add_argument("--doctor", action="store_true", help="what this machine offers to the checks")
-    p.add_argument("-V", "--version", action="store_true", help="print the version and exit")
+    setup.add_argument("-V", "--version", action="store_true", help="print the version and exit")
+    setup.add_argument("-h", dest="short_help", action="store_true",
+                       help="show a compact plain-text summary and exit")
+    setup.add_argument("--help", dest="full_help", action="store_true",
+                       help="show the full styled help screen and exit")
     return p
+
+
+def _scan_help_args(argv: list[str]) -> tuple[str | None, dict[str, str], int | None, str | None]:
+    """Detect ``-h`` (short) or ``--help`` (full) before ``--`` and pick up display overrides."""
+    help_mode: str | None = None
+    overrides: dict[str, str] = {}
+    width: int | None = None
+    explicit_cfg: str | None = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            break
+        if arg == "--help":
+            help_mode = "full"
+        elif arg == "-h" or (arg.startswith("-") and not arg.startswith("--") and "h" in arg[1:]):
+            if help_mode != "full":
+                help_mode = "short"
+        elif arg == "--no-color":
+            overrides["general.color"] = "never"
+        elif arg == "--ascii":
+            overrides["general.unicode"] = "never"
+        else:
+            opt, eq, val = arg.partition("=")
+            if opt in _VALUE_LONG_OPTS:
+                if not eq:
+                    if i + 1 < len(argv):
+                        val = argv[i + 1]
+                        i += 1
+                    else:
+                        val = ""
+                if opt == "--color" and val in ("auto", "always", "never"):
+                    overrides["general.color"] = val
+                elif opt == "--theme" and val in THEMES:
+                    overrides["general.theme"] = val
+                elif opt == "--unicode" and val in UNICODE_MODES:
+                    overrides["general.unicode"] = val
+                elif opt == "--config" and val:
+                    explicit_cfg = val
+                elif opt == "--width" and val:
+                    try:
+                        width = int(val)
+                    except ValueError:
+                        pass
+        i += 1
+    return help_mode, overrides, width, explicit_cfg
+
+
+def _show_help(parser: Parser, mode: str, overrides: dict[str, str], width: int | None,
+               explicit_cfg: str | None) -> int:
+    if mode == "short":
+        sys.stdout.write(help_screen.render_short_help(parser, width=width))
+        sys.stdout.flush()
+        return 0
+    host = Host()
+    color_mode = overrides.get("general.color", "auto")
+    theme_mode = overrides.get("general.theme", "auto")
+    unicode_mode = overrides.get("general.unicode", "auto")
+    try:
+        cfg = config.load(host.env, host.home, machine.label(host), explicit=explicit_cfg, overrides=overrides)
+        color_mode = cfg["general"]["color"]
+        theme_mode = cfg["general"]["theme"]
+        unicode_mode = cfg["general"]["unicode"]
+    except config.ConfigError:
+        pass
+    style = render.Style.from_env(color_mode, theme_mode, unicode_mode, sys.stdout, host.env)
+    sys.stdout.write(help_screen.render_help(parser, style, width=width))
+    sys.stdout.flush()
+    return 0
 
 
 def make_state(cfg: config.Config, host: Host) -> State:
@@ -210,7 +276,10 @@ def main(argv: list[str] | None = None) -> int:
 
 def _main(argv: list[str] | None) -> int:
     parser = build_parser()
-    given = argv if argv is not None else sys.argv[1:]
+    given = list(argv) if argv is not None else sys.argv[1:]
+    help_mode, help_overrides, help_width, help_cfg = _scan_help_args(given)
+    if help_mode:
+        return _show_help(parser, help_mode, help_overrides, help_width, help_cfg)
     wants_json = "--json" in given or "-j" in given
     try:
         args = parser.parse_args(argv)

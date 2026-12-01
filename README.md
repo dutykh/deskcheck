@@ -111,6 +111,8 @@ The checks use the programs of a usual desktop when they are there, and say so w
 | `deskcheck --doctor` | what this machine offers to the checks, and its label |
 | `deskcheck --print-config` | the settings in force, as TOML |
 | `deskcheck --init-config` | write a commented example settings file |
+| `deskcheck --help` | full styled command reference (adapts to theme, terminal width and pipes) |
+| `deskcheck -h` | compact plain-text summary in pure ASCII |
 
 Colour and Unicode box drawing are used automatically only when stdout is an interactive terminal (Unicode also checks for a UTF-8 locale), never under `NO_COLOR` or `TERM=dumb`, unless `--color=always` or `--unicode=always` asks for them; redirecting to a log file or piping produces clean plain ASCII text. Under `--theme=auto`, `COLORFGBG` selects the `light` palette on a light terminal background and the `dark` Tokyo Night Moon palette otherwise, degrading smoothly from 24-bit truecolor to hand-matched 256-colour (SSH and tmux) and 16-colour ANSI. The exit code follows the monitoring convention, so that scripts and timers can act on it without reading the text:
 

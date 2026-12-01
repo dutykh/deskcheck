@@ -10,7 +10,7 @@ from conftest import mount_line, ok
 from test_checks import StubProber, context, vfs
 from test_space_alerts import deskcheck
 
-from deskcheck import doctor, fmt, render, savings, theme
+from deskcheck import cli, doctor, fmt, help_screen, render, savings, theme
 from deskcheck.checks import cloud, disks, system
 from deskcheck.model import Finding, Level, Report, Row, Section, SummaryLine, apply_acks
 
@@ -316,3 +316,77 @@ def test_zero_free_gib_floor_is_disabled_and_network_mount_carries_fstype_extra(
     apply_acks(report.findings, [], now=0)
     rendered = render.text_report(report, render.Style(False), width=96)
     assert "/mnt/nas (network)" in rendered and "nfs4" in rendered
+
+
+def test_help_screen_themes_ascii_and_width_bounds(tmp_path):
+    parser = cli.build_parser()
+    for unicode_on in (True, False):
+        style = render.Style(True, theme="dark", depth="truecolor", unicode=unicode_on)
+        for width in (56, 64, 72, 96, 112):
+            text = help_screen.render_help(parser, style, width=width)
+            for line in text.splitlines():
+                assert fmt.display_width(line) <= width, (
+                    f"help overflow (unicode={unicode_on}, w={width}): {fmt.strip_ansi(line)!r}"
+                )
+            if not unicode_on:
+                assert fmt.strip_ansi(text).isascii()
+
+    for width in (56, 64, 72, 96, 112):
+        short_text = help_screen.render_short_help(parser, width=width)
+        assert "\x1b[" not in short_text and short_text.isascii()
+        for line in short_text.splitlines():
+            assert fmt.display_width(line) <= width, f"short help overflow (w={width}): {line!r}"
+
+    dark = deskcheck("--help", "--color", "always", "--unicode", "always", "--theme", "dark",
+                     env={"COLORTERM": "truecolor", "LANG": "en_US.UTF-8"}, tmp_path=tmp_path)
+    assert dark.returncode == 0
+    assert "\x1b[1;38;2;130;170;255m" in dark.stdout  # Moon blue bold heading
+    assert "\x1b[38;2;79;214;190m" in dark.stdout     # Moon teal flags & commands
+    assert "╭" in dark.stdout and "● OK" in dark.stdout and "▲ WARNING" in dark.stdout and "■ CRITICAL" in dark.stdout
+    assert "--scan-only" not in dark.stdout
+    for group in parser._action_groups:
+        for action in group._group_actions:
+            if action.option_strings and action.help != cli.argparse.SUPPRESS:
+                for opt in action.option_strings:
+                    assert opt in fmt.strip_ansi(dark.stdout)
+
+    light = deskcheck("--theme", "light", "--help", "--color", "always", "--unicode", "always",
+                      env={"COLORTERM": "truecolor", "LANG": "en_US.UTF-8"}, tmp_path=tmp_path)
+    assert light.returncode == 0
+    assert "\x1b[1;38;2;29;78;137m" in light.stdout   # Tokyo Night Day deep blue heading
+    assert "\x1b[38;2;0;102;122m" in light.stdout     # Tokyo Night Day deep teal flags
+
+    # `-h` is always a compact plain-text ASCII summary, even when `--color always` is passed.
+    short = deskcheck("-h", "--color", "always", "--unicode", "always", tmp_path=tmp_path)
+    assert short.returncode == 0
+    assert "\x1b[" not in short.stdout and short.stdout.isascii()
+    assert "Usage: deskcheck [options]" in short.stdout
+    assert "Run 'deskcheck --help'" in short.stdout
+    assert "Exit Codes" not in short.stdout
+    assert "--scan-only" not in short.stdout
+    assert len(short.stdout.splitlines()) < len(dark.stdout.splitlines())
+    for group in parser._action_groups:
+        for action in group._group_actions:
+            if action.option_strings and action.help != cli.argparse.SUPPRESS:
+                for opt in action.option_strings:
+                    assert opt in short.stdout
+
+    # When both `-h` and `--help` are passed, `--help` wins.
+    both = deskcheck("-h", "--help", "--color", "always", "--unicode", "always", "--theme", "dark",
+                     env={"COLORTERM": "truecolor", "LANG": "en_US.UTF-8"}, tmp_path=tmp_path)
+    assert both.returncode == 0 and "╭" in both.stdout and "Exit Codes" in both.stdout
+
+    piped = deskcheck("--help", tmp_path=tmp_path)
+    assert piped.returncode == 0
+    assert "\x1b[" not in piped.stdout
+    assert piped.stdout.isascii()
+    assert "+---" in piped.stdout and "* OK" in piped.stdout
+    assert "! WARNING" in piped.stdout and "X CRITICAL" in piped.stdout
+
+    # Broken config or unknown flags alongside --help must still show help cleanly; `-- --help` must not.
+    bad_cfg = tmp_path / "broken.toml"
+    bad_cfg.write_text("[disks\nnot valid toml\n", encoding="utf-8")
+    still_ok = deskcheck("--help", "--config", str(bad_cfg), "--unknown-flag", tmp_path=tmp_path)
+    assert still_ok.returncode == 0 and "What to Print" in still_ok.stdout
+    after_sep = deskcheck("--", "--help", tmp_path=tmp_path)
+    assert after_sep.returncode == 3
