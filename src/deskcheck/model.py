@@ -71,6 +71,11 @@ def section_of(key: str) -> str:
     return SECTION_OF_CHECK.get(check, check)
 
 
+def subject_of(key: str) -> str:
+    """The subject part of a finding key ``check.aspect:subject``, or empty text."""
+    return key.split(":", 1)[1] if ":" in key else ""
+
+
 def clean_key(key: str) -> str:
     """A key without control characters, so that it survives every output."""
     return "".join(ch if ch.isprintable() else "_" for ch in key)
@@ -208,6 +213,8 @@ class Report:
     config_file: str | None = None
     notes: list[str] = field(default_factory=list)
     home: str = ""
+    disk_filter: tuple[str, ...] = ()
+    evaluated_disks: frozenset[str] = frozenset()
 
     @property
     def findings(self) -> list[Finding]:

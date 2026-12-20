@@ -20,6 +20,7 @@ from deskcheck.model import Level
 
 GROUP_META: dict[str, str] = {
     "What to Print": "report views",
+    "Disks": "selection and unmounted drives",
     "Appearance": "colours and glyphs",
     "Folder Survey": "disk usage",
     "Freeing Space": "safe clean-ups",
@@ -31,6 +32,7 @@ QUICK_START: list[tuple[str, str, str]] = [
     ("deskcheck", "[options]", "full health report for this machine"),
     ("deskcheck --brief", "", "a dozen lines: disks, clouds, space, problems"),
     ("deskcheck --problems", "", "only what needs attention, with the overall verdict"),
+    ("deskcheck --disk /data", "", "focus disks, drives, space and folders on one disk or label"),
     ("deskcheck --free list", "", "safe clean-ups and how much space each frees"),
     ("deskcheck --doctor", "", "what this machine offers to deskcheck"),
 ]

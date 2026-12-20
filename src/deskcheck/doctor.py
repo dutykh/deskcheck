@@ -13,7 +13,7 @@ from deskcheck import __version__, config, fmt, machine, render, scan
 from deskcheck.checks.cloud import specs
 from deskcheck.history import HISTORY
 from deskcheck.model import Level
-from deskcheck.mounts import MountTable
+from deskcheck.mounts import MountTable, norm_mount, read_fstab
 from deskcheck.procs import ProcTable
 
 PROGRAMS = [
@@ -123,8 +123,10 @@ def run(host, cfg, state, style, width: int | None = None) -> int:
     _kv(out, "history", fmt.plural(len(lines), "measurement"), style, width)
     survey = scan.load(state)
     if survey and survey.get("finished"):
+        roots_shown = [fmt.home_path(r, host.home) for r in (survey.get("roots") or [])]
+        roots_part = f"; {', '.join(roots_shown)}" if roots_shown else ""
         _kv(out, "survey",
-            f"{fmt.when(float(survey['finished']), host.now())} ({survey.get('status') or 'unknown'})",
+            f"{fmt.when(float(survey['finished']), host.now())} ({survey.get('status') or 'unknown'}{roots_part})",
             style, width)
     else:
         _kv(out, "survey", "none yet (deskcheck --scan runs one)", style, width, transform=style.muted)
@@ -132,18 +134,40 @@ def run(host, cfg, state, style, width: int | None = None) -> int:
     out("\n" + render.section_rule("Mounts", "", style, width) + "\n")
     mounts = MountTable.read(host)
     visible_mounts = [m for m in mounts.visible() if m.klass != "pseudo"]
-    point_w = min(32, max((fmt.display_width(style.clean(fmt.home_path(m.point, host.home)))
-                           for m in visible_mounts), default=8))
+    mounted_points = {norm_mount(m.path) for m in visible_mounts}
+    missing_fstab = [e for e in read_fstab(host) if e.point not in mounted_points]
+    point_names = [style.clean(fmt.home_path(m.point, host.home)) for m in visible_mounts] + [
+        style.clean(fmt.home_path(e.point, host.home)) for e in missing_fstab
+    ]
+    point_w = min(32, max((fmt.display_width(p) for p in point_names), default=8))
     for mount in visible_mounts:
-        extra = f", {mount.provider}" if mount.provider else ""
+        meta_bits = [mount.fstype]
+        if mount.provider:
+            meta_bits.append(mount.provider)
+        if mount.label:
+            meta_bits.append(mount.label)
         point_raw = style.clean(fmt.home_path(mount.point, host.home))
         point = fmt.pad_right(point_raw, point_w)
         cls_cell = fmt.pad_right(mount.klass, _LABEL_W)
-        meta = f"({mount.fstype}{extra})"
+        meta = f"({', '.join(meta_bits)})"
         if mount.klass == "appimage":
             out(f"  {style.dim(cls_cell)}  {style.dim(point)}  {style.dim(meta)}\n")
         else:
             out(f"  {_mount_class_styled(mount.klass, cls_cell, style)}  {point}  {style.muted(meta)}\n")
+    for entry in missing_fstab:
+        point_raw = style.clean(fmt.home_path(entry.point, host.home))
+        point = fmt.pad_right(point_raw, point_w)
+        cls_cell = fmt.pad_right("unmounted", _LABEL_W)
+        meta_bits = [entry.fstype]
+        if entry.label:
+            meta_bits.append(entry.label)
+        meta_bits.append("fstab, attached" if entry.attached else "fstab, not attached")
+        if entry.noauto:
+            meta_bits.append("noauto")
+        elif entry.nofail:
+            meta_bits.append("nofail")
+        out(f"  {style.level(Level.NOTICE, cls_cell, bold_elevated=False)}  {point}  "
+            f"{style.muted('(' + ', '.join(meta_bits) + ')')}\n")
 
     out("\n" + render.section_rule("Cloud clients", "", style, width) + "\n")
     procs = ProcTable.read(host, mounts)

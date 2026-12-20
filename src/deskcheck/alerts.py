@@ -20,7 +20,7 @@ import re
 import sys
 
 from deskcheck import fmt
-from deskcheck.model import Level, Report, section_of
+from deskcheck.model import Level, Report, section_of, subject_of
 
 MEMORY = "alerts.json"
 LOCK = "alerts.lock"
@@ -153,10 +153,24 @@ def notify(report: Report, cfg, state, host) -> bool:
             return False
         ran = {section.id for section in report.sections} | {section_of(f.key) for f in report.findings}
         told_all = _told_map(memory.get("told"))
-        # Problems of sections that did not run this time stay as they were remembered.
-        elsewhere = {k: v for k, v in told_all.items() if section_of(k) not in ran}
         problems = current(report, Level.parse(cfg["notify"]["min_level"]))
-        judged = dict(memory, told={k: v for k, v in told_all.items() if section_of(k) in ran})
+        disk_sections = {"disks", "drives", "space", "folders"}
+        # Problems of sections (or disks, when --disk filtered the run) that did not run this
+        # time stay as they were remembered.
+        elsewhere: dict[str, int] = {}
+        in_scope: dict[str, int] = {}
+        for k, v in told_all.items():
+            sec = section_of(k)
+            if sec not in ran:
+                elsewhere[k] = v
+            elif report.disk_filter and sec in disk_sections:
+                if k in problems or (sec == "disks" and subject_of(k) in report.evaluated_disks):
+                    in_scope[k] = v
+                else:
+                    elsewhere[k] = v
+            else:
+                in_scope[k] = v
+        judged = dict(memory, told=in_scope)
         kind, new = decide(report.generated, problems, judged, cfg["notify"]["repeat_hours"],
                            cfg["notify"]["recovery"])
         if kind == "all-clear" and elsewhere:

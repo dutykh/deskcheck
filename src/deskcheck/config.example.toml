@@ -28,6 +28,7 @@
 # inode_notice_pct = 80
 # inode_warning_pct = 90
 # ignore = []                 # mount points to leave out, shell patterns: ["/mnt/backup*"]
+# all_disks = false           # also inspect unmounted partitions and unmounted fstab entries
 # trend_days = 7              # days of history the forecast fits its line to
 # trend_min_hours = 36        # span of measurements the forecast needs
 # trend_min_growth_gib = 1.0  # growth within the window before a disk counts as filling
@@ -112,6 +113,15 @@
 # repeat_hours = 22           # a problem that lasts is told again after this many hours
 # recovery = true             # an all-clear once the problems are solved
 # timeout = 60
+
+# Per-disk thresholds, scan policy or mount requirement (matched by mount point or label):
+# [[disk]]
+# mount = "/data"
+# label = "work-data"
+# notice_pct = 85
+# warning_pct = 92
+# required = true
+# scan = "auto"               # auto, always or never
 
 # A service deskcheck cannot find by itself. The kind command reads the plan of a cloud drive
 # from a program printing JSON with "used" and "total" in bytes, as rclone does:

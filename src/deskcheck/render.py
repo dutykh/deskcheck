@@ -570,12 +570,13 @@ def _render_disk_row(row: Row, label: str, label_w: int, fstype_w: int, style: S
     badge_plain = fmt.strip_ansi(badge_str)
 
     gauge_indent = 2 + label_w + 2 + fstype_w + 2
+    label_styled = _mute_paren_suffix(label, style)
     lines: list[str] = []
     if fmt.display_width(label) <= label_w:
-        lbl = fmt.pad_right(label, label_w)
+        lbl = fmt.pad_right(label_styled, label_w)
         head = f"  {lbl}  {style.muted(fstype)}  {bar_str}  {pct_str}  "
     else:
-        lines.append(f"  {label}")
+        lines.append(f"  {label_styled}")
         head = f"  {' ' * label_w}  {style.muted(fstype)}  {bar_str}  {pct_str}  "
 
     head_w = fmt.display_width(head)
@@ -597,6 +598,43 @@ def _render_disk_row(row: Row, label: str, label_w: int, fstype_w: int, style: S
             lines.append(" " * gauge_indent + badge_str)
     for more in row.more:
         lines.extend(_render_more_line(more, gauge_indent, width, style))
+    return lines
+
+
+def _render_unmounted_disk_row(row: Row, label: str, label_w: int, fstype_w: int, style: Style, width: int,
+                               *, acknowledged: bool = False) -> list[str]:
+    fstype_plain = style.clean(str(row.extra.get("fstype") or "-"))
+    fstype = fmt.pad_right(fstype_plain, fstype_w)
+    detail = style.clean(str(row.extra.get("detail") or row.text))
+    badge_str = style.inline_badge(row.level, acknowledged=acknowledged)
+    indent = 2 + label_w + 2 + fstype_w + 2
+    label_styled = _mute_paren_suffix(label, style)
+    lines: list[str] = []
+    if fmt.display_width(label) <= label_w:
+        lbl = fmt.pad_right(label_styled, label_w)
+        head = f"  {lbl}  {style.muted(fstype)}  "
+    else:
+        lines.append(f"  {label_styled}")
+        head = f"  {' ' * label_w}  {style.muted(fstype)}  "
+    avail = max(20, width - indent)
+    wrapped = fmt.wrap_lines(detail, avail)
+    text_style = (lambda s: s) if (row.level is not None and row.level > Level.OK and not acknowledged) else style.muted
+    first = text_style(wrapped[0])
+    fits_badge = (
+        badge_str
+        and fmt.display_width(head) + fmt.display_width(wrapped[0]) + 2 + fmt.display_width(badge_str) <= width
+    )
+    if fits_badge:
+        lines.append(f"{head}{first}  {badge_str}")
+        badge_str = ""
+    else:
+        lines.append(f"{head}{first}")
+    for cont in wrapped[1:]:
+        lines.append(" " * indent + text_style(cont))
+    if badge_str:
+        lines.append(" " * indent + badge_str)
+    for more in row.more:
+        lines.extend(_render_more_line(more, indent, width, style))
     return lines
 
 
@@ -840,9 +878,16 @@ def _render_folders_section(section: Section, style: Style, width: int) -> list[
     for idx, (gkey, rows) in enumerate(groups):
         if idx > 0:
             lines.append("")
-        heading = FOLDER_GROUP_HEADS.get(gkey, gkey.capitalize())
-        shared_since = _common_since(rows, style) if gkey in ("grew", "new") else ""
-        meta = f"(since {shared_since})" if shared_since else ""
+        if gkey.startswith("largest:"):
+            heading = FOLDER_GROUP_HEADS["largest"]
+            disk = rows[0].extra.get("disk") or gkey.split(":", 1)[1]
+            disk_label = rows[0].extra.get("disk_label") or ""
+            shared_since = ""
+            meta = f"({disk} {style.g.sep} {disk_label})" if disk_label else f"({disk})"
+        else:
+            heading = FOLDER_GROUP_HEADS.get(gkey, gkey.capitalize())
+            shared_since = _common_since(rows, style) if gkey in ("grew", "new") else ""
+            meta = f"(since {shared_since})" if shared_since else ""
         lines.append("  " + style.subhead(heading, meta))
         for row in rows:
             size_plain = fmt.pad_left(style.clean(row.label), size_w)
@@ -858,7 +903,7 @@ def _render_folders_section(section: Section, style: Style, width: int) -> list[
             if shared_since:
                 text_clean = _SINCE_SUFFIX_RE.sub("", text_clean)
 
-            if row.meter is not None and gkey == "largest":
+            if row.meter is not None and (gkey == "largest" or gkey.startswith("largest:")):
                 share, _lvl = row.meter
                 bw = COMPACT_BAR_WIDTH
                 bar_str = style.bar(share, None, bw, muted=is_kept)
@@ -919,6 +964,10 @@ def _rows(section: Section, style: Style, width: int) -> list[str]:
         label = style.clean(row.label)
         if section.id == "disks" and row.extra.get("fstype") and row.meter is not None:
             lines.extend(_render_disk_row(row, label, label_w, fstype_w, style, width, acknowledged=acknowledged))
+            continue
+        if section.id == "disks" and row.extra.get("unmounted"):
+            lines.extend(_render_unmounted_disk_row(row, label, label_w, fstype_w, style, width,
+                                                    acknowledged=acknowledged))
             continue
         if section.id == "drives" and row.extra.get("parts"):
             lines.extend(_render_drive_row(row, label, style, width, acknowledged=acknowledged))
@@ -1018,6 +1067,9 @@ def _header(report: Report, style: Style, width: int) -> list[str]:
     home = report.home or os.path.expanduser("~")
     if report.config_file:
         meta_parts.append(f"settings {fmt.home_path(report.config_file, home)}")
+    if report.disk_filter:
+        word = "disk" if len(report.disk_filter) == 1 else "disks"
+        meta_parts.append(f"{word} {', '.join(report.disk_filter)}")
     if meta_parts:
         sep = f"  {style.g.sep}  "
         meta_text = sep.join(style.clean(p) for p in meta_parts)
@@ -1192,7 +1244,8 @@ def brief_report(report: Report, style: Style, width: int | None = None) -> str:
             mark = style.muted(kind_padded)
         label_clean = style.clean(row.label)
         if row.meter is not None:
-            label_padded = fmt.pad_right(fmt.truncate(label_clean, label_w, unicode=style.unicode), label_w)
+            label_trunc = fmt.truncate(label_clean, label_w, unicode=style.unicode)
+            label_padded = fmt.pad_right(_mute_paren_suffix(label_trunc, style), label_w)
             pct_val, m_lvl = row.meter
             bar_str = style.bar(pct_val, m_lvl, brief_bw, known=ack)
             pct_str = _pct_styled(pct_val, m_lvl, style, acknowledged=ack)
@@ -1254,6 +1307,8 @@ def json_report(report: Report) -> str:
         ],
         "sections": sections,
     }
+    if report.disk_filter:
+        data["disk_filter"] = list(report.disk_filter)
     return json.dumps(_clean(data), indent=2, ensure_ascii=False, allow_nan=False) + "\n"
 
 

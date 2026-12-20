@@ -42,6 +42,8 @@ class Context:
     previous: dict[str, dict] = field(default_factory=dict)
     now: float = 0.0
     debug: bool = False
+    disk_filter: list[str] = field(default_factory=list)
+    all_disks: bool = False
     jobs: dict[bytes, tuple[Job, int]] = field(default_factory=dict)
     shared: dict[str, Any] = field(default_factory=dict)
     pending: dict[tuple, Any] = field(default_factory=dict)
@@ -149,7 +151,9 @@ def prefetch_all(ctx: Context, sections: list[str] | None) -> None:
         return sections is None or name in sections
 
     host, cfg = ctx.host, ctx.cfg
-    if wanted("drives") and cfg["drives"]["enabled"] and host.program("busctl"):
+    if cfg["drives"]["enabled"] and host.program("busctl") and (
+        wanted("drives") or (wanted("disks") and (ctx.all_disks or bool(ctx.disk_filter)))
+    ):
         ctx.prefetch(drives.MANAGED, 10)
     if wanted("firmware") and cfg["firmware"]["enabled"] and cfg["firmware"]["fwupd"] and host.program("fwupdmgr"):
         ctx.prefetch(firmware.GET_UPDATES, 20)

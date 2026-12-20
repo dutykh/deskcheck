@@ -22,26 +22,73 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 
-from deskcheck import fmt, savings
-from deskcheck.mounts import MountTable
+from deskcheck import config, fmt, savings
+from deskcheck.mounts import MountTable, dedupe, device_name, matches_disk_spec
 
 SCAN = "scan.json"
 LOCK = "scan.lock"
 MIN_KIB = 16 * 1024
 
 
-def default_roots(host, mounts: MountTable) -> list[str]:
-    roots = [host.home]
-    for mount in mounts.of_class("local"):
+def _mount_matches_filter(host, mount, disk_filter: Sequence[str]) -> bool:
+    if mount is None:
+        return False
+    dev = device_name(host, mount)
+    return any(
+        matches_disk_spec(
+            spec,
+            point=mount.path,
+            display=fmt.home_path(mount.point, host.home),
+            label=mount.label,
+            device=f"/dev/{dev}" if dev else "",
+        )
+        for spec in disk_filter
+    )
+
+
+def default_roots(host, mounts: MountTable, cfg=None) -> list[str]:
+    roots: list[str] = []
+    home_mount = mounts.locate(host.home)
+    include_home = True
+    if cfg is not None and home_mount is not None:
+        hcfg = config.disk_settings(cfg, mount=home_mount.path, display=fmt.home_path(home_mount.point, host.home),
+                                    label=home_mount.label)
+        if hcfg["ignore_disk"] or hcfg["scan"] == "never":
+            include_home = False
+    if include_home:
+        roots.append(host.home)
+    ignore = cfg["disks"]["ignore"] if cfg is not None else []
+    classes = ("local", "removable") if cfg is not None else ("local",)
+    for mount in dedupe(mounts.of_class(*classes)):
         path = mount.path
         if path in ("/", "/tmp", "/var/tmp") or path.startswith(("/boot", "/snap", "/var/snap")) or mount.readonly:
             continue
         if path == host.home or path.startswith(host.home.rstrip("/") + "/"):
             continue
-        if mount.may_hang:
+        if mount.fstype.startswith("fuse") or mount.fstype == "autofs":
             continue
-        roots.append(path)
+        if mount.klass == "local" and mount.may_hang:
+            continue
+        if cfg is not None:
+            display = fmt.home_path(mount.point, host.home)
+            dcfg = config.disk_settings(cfg, mount=path, display=display, label=mount.label)
+            if dcfg["ignore_disk"] or dcfg["scan"] == "never":
+                continue
+            if mount.klass == "removable" and dcfg["scan"] != "always":
+                continue
+            if dcfg["scan"] != "always" and any(
+                fnmatch.fnmatchcase(path, pat)
+                or fnmatch.fnmatchcase(display, pat)
+                or (mount.label and fnmatch.fnmatchcase(mount.label, pat))
+                for pat in ignore
+            ):
+                continue
+        elif mount.may_hang:
+            continue
+        if path not in roots:
+            roots.append(path)
     return roots
 
 
@@ -119,19 +166,45 @@ def run_du(groups: dict[int, list[str]], timeout: float) -> tuple[dict[str, int]
     return sizes, status
 
 
-def survey(host, cfg, mounts: MountTable, now: float) -> dict:
+def _roots_for_filter(host, cfg, mounts: MountTable, disk_filter: Sequence[str]) -> list[str]:
+    base = [fmt.expand_home(r, host.home) for r in (cfg["scan"]["roots"] or default_roots(host, mounts, cfg))]
+    chosen = [r for r in base if _mount_matches_filter(host, mounts.locate(r), disk_filter)]
+    # If an explicitly named disk is a mounted local/removable filesystem not in the default roots
+    # (for instance a removable drive or one set to scan = "never"), include it when safe.
+    covered = {mounts.locate(r).point for r in chosen if mounts.locate(r) is not None}
+    for mount in dedupe(mounts.of_class("local", "removable")):
+        if mount.readonly or mount.point in covered:
+            continue
+        if mount.fstype.startswith("fuse") or mount.fstype == "autofs":
+            continue
+        if mount.klass == "local" and mount.may_hang:
+            continue
+        if not _mount_matches_filter(host, mount, disk_filter):
+            continue
+        if mount.path == "/":
+            chosen.append(host.home)
+        else:
+            chosen.append(mount.path)
+        covered.add(mount.point)
+    return list(dict.fromkeys(chosen))
+
+
+def survey(host, cfg, mounts: MountTable, now: float, *, disk_filter: Sequence[str] | None = None) -> dict:
     scfg = cfg["scan"]
-    roots = [fmt.expand_home(r, host.home) for r in (scfg["roots"] or default_roots(host, mounts))]
+    if disk_filter:
+        roots = _roots_for_filter(host, cfg, mounts, disk_filter)
+    else:
+        roots = [fmt.expand_home(r, host.home) for r in (scfg["roots"] or default_roots(host, mounts, cfg))]
     skip = [fmt.expand_home(s, host.home) for s in scfg["skip"]]
     groups: dict[int, list[str]] = {}
     loose: list[str] = []
-    walked: list[str] = []
+    walked_by_root: dict[str, list[str]] = {}
     for root in roots:
         danger = mounts.danger_points(root)
         folders, files = split_roots(root, danger, skip, scfg["depth"])
         for folder, depth in folders:
             groups.setdefault(depth, []).append(folder)
-            walked.append(folder)
+            walked_by_root.setdefault(root, []).append(folder)
         loose.extend(files)
     started = time.time()
     sizes, status = run_du(groups, scfg["timeout"])
@@ -160,9 +233,19 @@ def survey(host, cfg, mounts: MountTable, now: float) -> dict:
         "dirs": dirs,
     }
     keep = [fmt.expand_home(k["path"], host.home) for k in cfg["keep"]]
-    result["bigfiles"] = big_files(walked, scfg, now, leave_out=keep + skip + [os.path.join(host.home, ".cache")])
-    items = [i for i in savings.safe_items(host, mounts.touchable) + savings.review_items(host, mounts.touchable)
-             if not savings.under(i.path, keep)]
+    leave_out = keep + skip + [os.path.join(host.home, ".cache")]
+    big: list[dict] = []
+    for root in roots:
+        big.extend(big_files(walked_by_root.get(root, []), scfg, now, leave_out=leave_out))
+    big.sort(key=lambda f: -f["size"])
+    result["bigfiles"] = big
+    candidates = (
+        savings.safe_items(host, mounts.touchable, mounts=mounts)
+        + savings.review_items(host, mounts.touchable)
+    )
+    items = [i for i in candidates if not savings.under(i.path, keep)]
+    if disk_filter:
+        items = [i for i in items if _mount_matches_filter(host, mounts.locate(i.path or host.home), disk_filter)]
     savings.measure(items, budget=120)
     result["savings"] = {i.id: {"bytes": i.size, "complete": i.complete} for i in items}
     result.update(sync_folders(host, cfg, mounts))
@@ -283,7 +366,50 @@ def age_hours(data: dict | None, now: float) -> float | None:
     return (now - float(data["finished"])) / 3600
 
 
-def refresh(host, cfg, state, quiet: bool = True, wait: float = 0) -> int:
+def _under_any(path: str, roots: Sequence[str]) -> bool:
+    for root in roots:
+        clean = root.rstrip("/") or "/"
+        if path == clean or (clean == "/" and path.startswith("/")) or path.startswith(clean + "/"):
+            return True
+    return False
+
+
+def _merge_survey(existing: dict, fresh: dict) -> dict:
+    """Merge a disk-filtered survey into an existing one, replacing only the roots just scanned."""
+    scanned_roots = list(fresh.get("roots") or [])
+    merged_roots = list(dict.fromkeys([*(existing.get("roots") or []), *scanned_roots]))
+    merged_dirs = {
+        p: kib for p, kib in (existing.get("dirs") or {}).items()
+        if not _under_any(p, scanned_roots)
+    }
+    merged_dirs.update(fresh.get("dirs") or {})
+    merged_big = [
+        item for item in (existing.get("bigfiles") or [])
+        if not _under_any(item.get("path", ""), scanned_roots)
+    ] + list(fresh.get("bigfiles") or [])
+    merged_big.sort(key=lambda f: -f.get("size", 0))
+    merged_savings = dict(existing.get("savings") or {})
+    merged_savings.update(fresh.get("savings") or {})
+    merged_folders = dict(existing.get("folder_sizes") or {})
+    merged_folders.update(fresh.get("folder_sizes") or {})
+    merged_conflicts = dict(existing.get("conflicts") or {})
+    merged_conflicts.update(fresh.get("conflicts") or {})
+    return {
+        "version": 1,
+        "started": fresh.get("started"),
+        "finished": fresh.get("finished"),
+        "status": fresh.get("status"),
+        "roots": merged_roots,
+        "dirs": merged_dirs,
+        "bigfiles": merged_big,
+        "savings": merged_savings,
+        "folder_sizes": merged_folders,
+        "conflicts": merged_conflicts,
+    }
+
+
+def refresh(host, cfg, state, quiet: bool = True, wait: float = 0, *,
+            disk_filter: Sequence[str] | None = None) -> int:
     """Run the survey now, unless another one is running (then wait for it, up to ``wait``)."""
     if not cfg["scan"]["enabled"] or not state.writable:
         return 0
@@ -292,7 +418,11 @@ def refresh(host, cfg, state, quiet: bool = True, wait: float = 0) -> int:
             return 0
         now = host.now()
         mounts = MountTable.read(host)
-        data = survey(host, cfg, mounts, now)
+        data = survey(host, cfg, mounts, now, disk_filter=disk_filter)
+        if disk_filter:
+            existing = load(state)
+            if existing:
+                data = _merge_survey(existing, data)
         state.write_json(SCAN, data)
         snapshot = time.strftime("dirs-%Y%m%d.json", time.localtime(now))
         state.write_json(snapshot, {"finished": data["finished"], "dirs": data["dirs"]})

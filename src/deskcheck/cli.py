@@ -16,11 +16,11 @@ import sys
 
 from deskcheck import __version__, config, fmt, help_screen, machine, render, scan
 from deskcheck import run as runmod
-from deskcheck.checks import PREVIOUS, Context, all_checks, guarded, prefetch_all, probe_mounts
+from deskcheck.checks import PREVIOUS, Context, all_checks, disks, guarded, prefetch_all, probe_mounts
 from deskcheck.history import History
 from deskcheck.host import Host
-from deskcheck.model import EXIT_USAGE, Level, Report, apply_acks, section_of
-from deskcheck.mounts import MountTable
+from deskcheck.model import EXIT_USAGE, Level, Report, apply_acks, section_of, subject_of
+from deskcheck.mounts import MountTable, display_label, matches_disk_spec
 from deskcheck.probe import Prober
 from deskcheck.procs import ProcTable
 from deskcheck.state import State, default_dir
@@ -28,7 +28,9 @@ from deskcheck.theme import THEMES, UNICODE_MODES
 
 SECTIONS = [ident for ident, _title, _fn in all_checks()]
 
-_VALUE_LONG_OPTS = frozenset({"--section", "--width", "--color", "--theme", "--unicode", "--free", "--config"})
+_VALUE_LONG_OPTS = frozenset({
+    "--section", "--disk", "--width", "--color", "--theme", "--unicode", "--free", "--config",
+})
 
 
 class UsageError(Exception):
@@ -59,6 +61,11 @@ def build_parser() -> Parser:
                      help="width of the report in columns (default: terminal width, min 56)")
     out.add_argument("-q", "--quiet", action="store_true", help="print nothing (with --notify)")
     out.add_argument("--debug", action="store_true", help="show the details of a check that failed")
+    disk_opts = p.add_argument_group("Disks")
+    disk_opts.add_argument("--disk", metavar="NAMES", action="append",
+                           help="only these disks, by mount point or label (comma-separated)")
+    disk_opts.add_argument("--all-disks", action="store_true",
+                           help="also inspect unmounted partitions and unmounted fstab entries")
     look = p.add_argument_group("Appearance")
     look.add_argument("--theme", metavar="NAME", choices=THEMES,
                       help="colour palette: auto (default), dark, light, universal or ansi")
@@ -170,7 +177,8 @@ def make_state(cfg: config.Config, host: Host) -> State:
     return state
 
 
-def build_context(host: Host, cfg: config.Config, state: State, debug: bool = False) -> Context:
+def build_context(host: Host, cfg: config.Config, state: State, debug: bool = False, *,
+                  disk_filter: list[str] | None = None, all_disks: bool | None = None) -> Context:
     now = host.now()
     mounts = MountTable.read(host)
     runmod.UNSAFE_PREFIXES[:] = mounts.unsafe_points()
@@ -178,8 +186,10 @@ def build_context(host: Host, cfg: config.Config, state: State, debug: bool = Fa
     history = History(state, cfg["disks"]["history_days"])
     previous = state.read_json(PREVIOUS, {})
     previous = previous.get("findings", {}) if isinstance(previous, dict) else {}
+    effective_all = bool(cfg["disks"]["all_disks"]) if all_disks is None else all_disks
     ctx = Context(host=host, cfg=cfg, state=state, mounts=mounts, procs=procs, history=history,
-                  previous=previous if isinstance(previous, dict) else {}, now=now, debug=debug)
+                  previous=previous if isinstance(previous, dict) else {}, now=now, debug=debug,
+                  disk_filter=list(disk_filter or ()), all_disks=effective_all)
     survey = scan.load(state) if cfg["scan"]["enabled"] else None
     if survey:
         ctx.shared["scan"] = survey
@@ -188,13 +198,43 @@ def build_context(host: Host, cfg: config.Config, state: State, debug: bool = Fa
     return ctx
 
 
+def validate_disks(ctx: Context) -> None:
+    """Verify every ``--disk`` selector names a disk present on or configured for this machine."""
+    if not ctx.disk_filter:
+        return
+    known = disks.available_disks(ctx)
+    unknown = [
+        spec for spec in ctx.disk_filter
+        if not any(
+            matches_disk_spec(
+                spec,
+                point=entry["point"],
+                display=entry["display"],
+                label=entry["label"],
+                device=entry["device"],
+                pool=entry["pool"],
+            )
+            for entry in known
+        )
+    ]
+    if unknown:
+        shown = list(dict.fromkeys(
+            display_label(e["display"], e["label"], "local") for e in known if e["display"]
+        ))
+        detail = f" (known: {', '.join(shown)})" if shown else " (no disks found)"
+        raise UsageError(f"unknown disk {', '.join(unknown)}{detail}")
+
+
 def build_report(host: Host, cfg: config.Config, state: State, sections: list[str] | None = None,
-                 debug: bool = False, prober: Prober | None = None) -> tuple[Report, Context]:
-    ctx = build_context(host, cfg, state, debug)
+                 debug: bool = False, prober: Prober | None = None, *,
+                 disk_filter: list[str] | None = None, all_disks: bool | None = None) -> tuple[Report, Context]:
+    ctx = build_context(host, cfg, state, debug, disk_filter=disk_filter, all_disks=all_disks)
     if prober is None:
         prober = Prober(state if state.writable else None, timeout=cfg["general"]["probe_timeout"],
                         proc_root=host.path("proc"))
     prefetch_all(ctx, sections)
+    if ctx.disk_filter:
+        validate_disks(ctx)
     probe_mounts(ctx, prober)
     chosen = []
     for ident, title, function in all_checks():
@@ -204,8 +244,10 @@ def build_report(host: Host, cfg: config.Config, state: State, sections: list[st
     for job in ctx.pending.values():
         job.result()  # a program started in advance and not asked for is ended within its limit
     ctx.pending.clear()
+    evaluated = frozenset(ctx.shared.get("evaluated_disks") or ())
     report = Report(version=__version__, generated=ctx.now, machine=machine.describe(host, cfg.machine_name),
-                    sections=chosen, config_file=cfg.file, home=host.home)
+                    sections=chosen, config_file=cfg.file, home=host.home,
+                    disk_filter=tuple(ctx.disk_filter), evaluated_disks=evaluated)
     if not state.writable:
         report.notes.append(f"the state folder cannot be written ({state.problem}): no history, "
                             "no forecast and no memory of alerts")
@@ -232,7 +274,28 @@ def remember(report: Report, ctx: Context, sections: list[str] | None) -> None:
         for key, entry in ctx.previous.items():
             if section_of(key) not in sections and key not in findings:
                 findings[key] = entry
+    if ctx.disk_filter:
+        disk_sections = {"disks", "drives", "space", "folders"}
+        for key, entry in ctx.previous.items():
+            sec = section_of(key)
+            if sec not in disk_sections or key in findings:
+                continue
+            if sec == "disks" and subject_of(key) in report.evaluated_disks:
+                continue
+            findings[key] = entry
     ctx.state.write_json(PREVIOUS, {"generated": ctx.now, "findings": findings})
+
+
+def parse_disks(values: list[str] | None) -> list[str]:
+    if values is None:
+        return []
+    chosen: list[str] = []
+    for raw in values:
+        parts = [part.strip() for part in raw.split(",") if part.strip()]
+        if not parts:
+            raise UsageError("--disk needs at least one mount point or label")
+        chosen.extend(parts)
+    return list(dict.fromkeys(chosen))
 
 
 def parse_sections(text: str | None) -> list[str] | None:
@@ -284,6 +347,7 @@ def _main(argv: list[str] | None) -> int:
     try:
         args = parser.parse_args(argv)
         sections = parse_sections(args.section)
+        disk_filter = parse_disks(args.disk)
     except UsageError as err:
         return usage(str(err), wants_json)
     if args.version:
@@ -309,6 +373,8 @@ def _main(argv: list[str] | None) -> int:
         overrides["general.unicode"] = args.unicode
     if args.ascii:
         overrides["general.unicode"] = "never"
+    if args.all_disks:
+        overrides["disks.all_disks"] = True
     try:
         cfg = config.load(host.env, host.home, machine.label(host), explicit=args.config, overrides=overrides)
     except config.ConfigError as err:
@@ -327,17 +393,25 @@ def _main(argv: list[str] | None) -> int:
         return doctor.run(host, cfg, state, style, width=args.width)
     if args.scan_only:
         return scan.refresh(host, cfg, state, quiet=True)
+    if disk_filter and (args.clean or args.free is not None or (args.scan and not args.no_scan)):
+        try:
+            validate_disks(build_context(host, cfg, state, debug=args.debug, disk_filter=disk_filter))
+        except UsageError as err:
+            return usage(str(err), args.json)
     if args.clean or args.free is not None:
         from deskcheck import savings
         if args.clean and args.yes:
             args.free, args.clean = "all", False
         return savings.act(host, cfg, state, style, clean=args.clean, free=args.free, dry_run=args.dry_run,
-                           width=args.width)
+                           width=args.width, disk_filter=disk_filter)
     if args.scan and not args.no_scan:
         if not args.quiet and not args.json:
             sys.stderr.write("deskcheck: surveying the folders (this may take a few minutes)...\n")
-        scan.refresh(host, cfg, state, quiet=True, wait=600)
-    report, ctx = build_report(host, cfg, state, sections, debug=args.debug)
+        scan.refresh(host, cfg, state, quiet=True, wait=600, disk_filter=disk_filter)
+    try:
+        report, ctx = build_report(host, cfg, state, sections, debug=args.debug, disk_filter=disk_filter)
+    except UsageError as err:
+        return usage(str(err), args.json)
     if args.notify_test:
         from deskcheck import alerts
         return alerts.test(report, cfg, state, host)

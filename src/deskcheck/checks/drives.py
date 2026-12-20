@@ -18,12 +18,15 @@ import re
 from deskcheck import fmt
 from deskcheck.machine import short_hash
 from deskcheck.model import Level, Row, Section, SummaryLine
+from deskcheck.mounts import LOCAL_TYPES, display_label, matches_disk_spec, read_fstab
 
 UD = "org.freedesktop.UDisks2"
 DRIVE = f"{UD}.Drive"
 NVME = f"{UD}.NVMe.Controller"
 ATA = f"{UD}.Drive.Ata"
 BLOCK = f"{UD}.Block"
+FS = f"{UD}.Filesystem"
+_UNSET = object()
 WARNINGS = {
     "spare": "the spare capacity is below its threshold",
     "temperature": "the temperature is beyond its limit",
@@ -56,15 +59,25 @@ MANAGED = ["busctl", "--system", "--json=short", "call", UD, "/org/freedesktop/U
 
 
 def managed_objects(ctx) -> dict | None:
+    cached = ctx.shared.get("_udisks", _UNSET)
+    if cached is not _UNSET:
+        return cached
+    if not ctx.host.program("busctl"):
+        ctx.shared["_udisks"] = None
+        return None
     result = ctx.run(MANAGED, timeout=10)
     if not result.ok:
+        ctx.shared["_udisks"] = None
         return None
     try:
         data = json.loads(result.stdout)
         objects = data["data"][0]
     except (ValueError, KeyError, IndexError, TypeError):
+        ctx.shared["_udisks"] = None
         return None
-    return {path: _unwrap(ifaces) for path, ifaces in objects.items()}
+    parsed = {path: _unwrap(ifaces) for path, ifaces in objects.items()}
+    ctx.shared["_udisks"] = parsed
+    return parsed
 
 
 def smart_attributes(ctx, path: str) -> dict:
@@ -87,8 +100,7 @@ def _celsius(kelvin) -> float | None:
     return value if -30 < value < 150 else None
 
 
-def _drives_of_mounts(ctx, objects: dict) -> dict[str, list[str]]:
-    """For each drive, the mount points of the filesystems it holds, through LUKS and LVM."""
+def _block_index(objects: dict) -> tuple[dict[str, dict], dict[str, dict]]:
     by_device: dict[str, dict] = {}
     by_path: dict[str, dict] = {}
     for path, ifaces in objects.items():
@@ -96,7 +108,13 @@ def _drives_of_mounts(ctx, objects: dict) -> dict[str, list[str]]:
         if block:
             by_device[_bytes_text(block.get("Device"))] = block
             by_path[path] = block
-    out: dict[str, list[str]] = {}
+    return by_device, by_path
+
+
+def _drives_of_mounts(ctx, objects: dict) -> dict[str, list[dict]]:
+    """For each drive, the mounted filesystems it holds, through LUKS and LVM."""
+    by_device, by_path = _block_index(objects)
+    out: dict[str, list[dict]] = {}
     for mount in ctx.mounts.of_class("local", "removable"):
         if not mount.source.startswith("/dev/"):
             continue
@@ -104,11 +122,77 @@ def _drives_of_mounts(ctx, objects: dict) -> dict[str, list[str]]:
             name = os.path.basename(os.path.realpath(ctx.host.path(mount.source)))
         except OSError:
             continue
+        shown = ctx.display(mount.point)
+        entry = {"display": shown, "path": mount.path, "label": mount.label, "device": f"/dev/{name}"}
         for drive in _drives_of_block(ctx, name, by_device, by_path, depth=0):
-            shown = ctx.display(mount.point)
             mounts_list = out.setdefault(drive, [])
-            if shown not in mounts_list:
-                mounts_list.append(shown)
+            if not any(m["display"] == shown for m in mounts_list):
+                mounts_list.append(entry)
+    return out
+
+
+def udisks_filesystems(ctx, objects: dict | None = None) -> list[dict] | None:
+    """Local filesystem block devices reported by UDisks2, with their backing drives."""
+    if objects is None:
+        objects = managed_objects(ctx)
+    if objects is None:
+        return None
+    by_device, by_path = _block_index(objects)
+    out: list[dict] = []
+    for path, ifaces in sorted(objects.items()):
+        if "/block_devices/" not in path:
+            continue
+        block = ifaces.get(BLOCK)
+        if not block:
+            continue
+        device = _bytes_text(block.get("Device"))
+        name = os.path.basename(device)
+        if not name or name.startswith(("loop", "zram", "ram", "sr")):
+            continue
+        usage = str(block.get("IdUsage") or "")
+        fstype = str(block.get("IdType") or "")
+        if usage != "filesystem" or fstype not in LOCAL_TYPES:
+            continue
+        fs = ifaces.get(FS) or {}
+        mount_points = [mp for mp in (_bytes_text(raw) for raw in (fs.get("MountPoints") or [])) if mp]
+        drives_set = _drives_of_block(ctx, name, by_device, by_path, depth=0)
+        size_raw = block.get("Size")
+        try:
+            size = int(size_raw) if size_raw is not None else 0
+        except (TypeError, ValueError):
+            size = 0
+        out.append({
+            "device": device,
+            "name": name,
+            "fstype": fstype,
+            "label": str(block.get("IdLabel") or "").strip(),
+            "uuid": str(block.get("IdUUID") or "").strip(),
+            "size": size,
+            "mounted": bool(mount_points),
+            "mount_points": mount_points,
+            "drives": sorted(drives_set),
+        })
+    return out
+
+
+def _unmounted_of_drives(ctx, objects: dict) -> dict[str, list[dict]]:
+    """For each drive, the unmounted local filesystems it holds."""
+    mounted_devs = ctx.mounts.mounted_devices(ctx.host)
+    fstab_by_dev: dict[str, str] = {}
+    fstab_by_uuid: dict[str, str] = {}
+    for entry in read_fstab(ctx.host):
+        if entry.device:
+            fstab_by_dev[os.path.basename(entry.device)] = entry.point
+        if entry.uuid:
+            fstab_by_uuid[entry.uuid.lower()] = entry.point
+    out: dict[str, list[dict]] = {}
+    for item in udisks_filesystems(ctx, objects) or []:
+        if item["mounted"] or item["name"] in mounted_devs:
+            continue
+        fstab_point = fstab_by_dev.get(item["name"]) or fstab_by_uuid.get(item["uuid"].lower(), "")
+        rec = {**item, "fstab_point": fstab_point}
+        for drive in item["drives"]:
+            out.setdefault(drive, []).append(rec)
     return out
 
 
@@ -156,6 +240,7 @@ def check(ctx) -> Section:
         section.notes.append("drive health: UDisks2 does not answer (is the udisks2 service running?)")
         return section
     holds = _drives_of_mounts(ctx, objects)
+    unmounted_map = _unmounted_of_drives(ctx, objects) if (ctx.all_disks or ctx.disk_filter) else {}
     data = []
     texts = []
     for path, ifaces in sorted(objects.items()):
@@ -164,11 +249,26 @@ def check(ctx) -> Section:
         drive = ifaces[DRIVE]
         model = str(drive.get("Model") or drive.get("Vendor") or "drive").strip()
         nvme, ata = ifaces.get(NVME), ifaces.get(ATA)
-        mounts = holds.get(path, [])
-        if not nvme and not ata and not mounts:
+        mount_entries = holds.get(path, [])
+        unmounted_entries = unmounted_map.get(path, [])
+        if ctx.disk_filter:
+            matched_mount = any(
+                matches_disk_spec(spec, point=m["path"], display=m["display"], label=m["label"], device=m["device"])
+                for spec in ctx.disk_filter for m in mount_entries
+            )
+            matched_unmounted = any(
+                matches_disk_spec(spec, point=u["fstab_point"],
+                                  display=ctx.display(u["fstab_point"]) if u["fstab_point"] else "",
+                                  label=u["label"], device=u["device"])
+                for spec in ctx.disk_filter for u in unmounted_entries
+            )
+            if not matched_mount and not matched_unmounted:
+                continue
+        if not nvme and not ata and not mount_entries and not (ctx.all_disks and unmounted_entries):
             continue
         subject = f"{_slug(model)}-{short_hash(str(drive.get('Serial') or path))}"
         before_findings = len(section.findings)
+        mounts = [m["display"] for m in mount_entries]
         info = {"model": model, "key": subject, "size": drive.get("Size"), "bus": drive.get("ConnectionBus") or None,
                 "removable": bool(drive.get("Removable")), "holds": mounts}
         parts: list[str] = []
@@ -179,8 +279,21 @@ def check(ctx) -> Section:
             level, parts = _ata(section, ata, model, subject, info)
         else:
             parts = ["no health data (the drive offers none to UDisks2)"]
-        if mounts:
-            parts.append("holds " + ", ".join(mounts))
+        if mount_entries:
+            held_labels = [display_label(m["display"], m["label"], "local") for m in mount_entries]
+            parts.append("holds " + ", ".join(held_labels))
+        if unmounted_entries and (ctx.all_disks or ctx.disk_filter):
+            unm_parts = []
+            for u in unmounted_entries:
+                bits = [b for b in (u["label"], u["fstype"], fmt.size(u["size"]) if u["size"] else "") if b]
+                head = ctx.display(u["fstab_point"]) if u["fstab_point"] else u["device"]
+                unm_parts.append(f"{head} ({', '.join(bits)})" if bits else head)
+            parts.append("unmounted: " + ", ".join(unm_parts))
+            info["unmounted"] = [
+                {"device": u["device"], "label": u["label"] or None, "fstype": u["fstype"],
+                 "size": u["size"], "fstab_mount": u["fstab_point"] or None}
+                for u in unmounted_entries
+            ]
         row_keys = tuple(f.key for f in section.findings[before_findings:]) or (f"drives.health:{subject}",)
         section.rows.append(Row(level, model, "; ".join(parts), keys=row_keys, extra={"parts": list(parts)}))
         texts.append(f"{model} {parts[0] if parts else ''}".strip())

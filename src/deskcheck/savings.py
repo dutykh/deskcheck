@@ -25,13 +25,15 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from deskcheck import fmt
+from deskcheck.mounts import MountTable, dedupe, device_name, display_label, matches_disk_spec
 from deskcheck.run import find_program
 
 GIB = 1 << 30
@@ -101,20 +103,57 @@ def tree_size(path: str, single_link: bool = False, budget: float = 5.0) -> tupl
     return total, True
 
 
-def path_allowed(path: str, home: str) -> bool:
+def _no_symlink_chain(root: str, leaf: str) -> bool:
+    """True when neither ``leaf`` nor any intermediate component below ``root`` is a symlink."""
+    root = os.path.normpath(root)
+    leaf = os.path.normpath(leaf)
+    if leaf == root or not leaf.startswith(root.rstrip("/") + "/"):
+        return False
+    current = root
+    for part in leaf[len(root.rstrip("/")) + 1:].split("/"):
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            return False
+    return True
+
+
+def path_allowed(path: str, home: str, *, uid: int | None = None,
+                 trash_mounts: Sequence[str] | None = None) -> bool:
     """The only shapes of folder that a clean-up may remove."""
+    if os.path.normpath(path) != path:
+        return False
     home = home.rstrip("/")
     relative = path[len(home) + 1:] if path.startswith(home + "/") else None
-    if relative is None:
-        return False
-    allowed = (
-        r"\.cache/(pip|uv|yarn|node-gyp|go-build|thumbnails)",
-        r"\.npm/_cacache",
-        r"\.cargo/registry/cache",
-        r"\.julia/compiled/v\d+\.\d+",
-        r"\.local/share/Trash/(files|info|expunged)",
-    )
-    return any(re.fullmatch(pattern, relative) for pattern in allowed)
+    if relative is not None:
+        allowed = (
+            r"\.cache/(pip|uv|yarn|node-gyp|go-build|thumbnails)",
+            r"\.npm/_cacache",
+            r"\.cargo/registry/cache",
+            r"\.julia/compiled/v\d+\.\d+",
+            r"\.local/share/Trash/(files|info|expunged)",
+        )
+        if any(re.fullmatch(pattern, relative) for pattern in allowed):
+            return True
+    if trash_mounts:
+        user_id = os.getuid() if uid is None else uid
+        for mount_point in trash_mounts:
+            mp = os.path.normpath(mount_point).rstrip("/")
+            if not mp:
+                continue
+            if not path.startswith(mp + "/"):
+                continue
+            rel = path[len(mp) + 1:]
+            if re.fullmatch(rf"\.Trash-{user_id}/(files|info|expunged)", rel):
+                return _no_symlink_chain(mp, path)
+            if re.fullmatch(rf"\.Trash/{user_id}/(files|info|expunged)", rel):
+                top = os.path.join(mp, ".Trash")
+                try:
+                    top_st = os.lstat(top)
+                except OSError:
+                    return False
+                if stat.S_ISDIR(top_st.st_mode) and bool(top_st.st_mode & stat.S_ISVTX):
+                    return _no_symlink_chain(mp, path)
+    return False
 
 
 def _anywhere(path: str) -> str | None:
@@ -150,7 +189,76 @@ def conda_roots(home: str) -> list[str]:
             if os.path.isdir(os.path.join(home, name, "pkgs"))]
 
 
-def safe_items(host, where: Callable[[str], str | None] = _anywhere) -> list[Item]:
+def _trash_slug(mount_path: str, used: set[str]) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", mount_path.strip("/").lower()).strip("-") or "disk"
+    slug = base
+    n = 2
+    while slug in used:
+        slug = f"{base}-{n}"
+        n += 1
+    used.add(slug)
+    return slug
+
+
+def disk_trashes(host, mounts: MountTable | None, where: Callable[[str], str | None] = _anywhere) -> list[Item]:
+    """Per-disk FreeDesktop Trash folders on mounted local filesystems."""
+    if mounts is None:
+        return []
+    home = host.home
+    uid = host.uid
+    home_mount = mounts.locate(home)
+    items: list[Item] = []
+    used_slugs: set[str] = set()
+    for mount in dedupe(mounts.of_class("local")):
+        path = mount.path
+        if mount.readonly or mount.may_hang:
+            continue
+        if path in ("/", "/tmp", "/var/tmp") or path.startswith(("/boot", "/snap", "/var/snap")):
+            continue
+        if home_mount is not None and mount.point == home_mount.point:
+            continue
+        try:
+            mount_st = os.lstat(path)
+        except OSError:
+            continue
+        candidates: list[str] = [os.path.join(path, f".Trash-{uid}")]
+        shared_trash = os.path.join(path, ".Trash")
+        try:
+            shared_st = os.lstat(shared_trash)
+            if (stat.S_ISDIR(shared_st.st_mode) and not stat.S_ISLNK(shared_st.st_mode)
+                    and bool(shared_st.st_mode & stat.S_ISVTX) and shared_st.st_dev == mount_st.st_dev):
+                candidates.append(os.path.join(shared_trash, str(uid)))
+        except OSError:
+            pass
+        for tdir in candidates:
+            if where(tdir) is None:
+                continue
+            try:
+                st = os.lstat(tdir)
+            except OSError:
+                continue
+            if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+                continue
+            if st.st_uid != uid or st.st_dev != mount_st.st_dev:
+                continue
+            slug = _trash_slug(path, used_slugs)
+            shown = fmt.home_path(mount.point, home)
+            who = display_label(shown, mount.label, "local")
+            items.append(Item(
+                f"trash:{slug}",
+                f"the Trash on {who}",
+                "safe",
+                tdir,
+                None,
+                command=f"rm -rf {fmt.shell_path(tdir, home)}/files/* {fmt.shell_path(tdir, home)}/info/*",
+                action="trash",
+                extra={"mount": path, "label": mount.label},
+            ))
+            break
+    return items
+
+
+def safe_items(host, where: Callable[[str], str | None] = _anywhere, *, mounts: MountTable | None = None) -> list[Item]:
     """The items that can be freed without a password, found but not yet measured. ``where``
     gives the path to use, or None for a path deskcheck must not touch (on a mount that may hang)."""
     home = host.home
@@ -169,6 +277,7 @@ def safe_items(host, where: Callable[[str], str | None] = _anywhere) -> list[Ite
         items.append(Item("trash", "the Trash of the home folder", "safe", trash, None,
                           command="rm -rf ~/.local/share/Trash/files/* ~/.local/share/Trash/info/*",
                           action="trash"))
+    items.extend(disk_trashes(host, mounts, where))
     add("thumbnails", "thumbnails of pictures", os.path.join(home, ".cache", "thumbnails"),
         "rm -rf ~/.cache/thumbnails/*", "rm-contents")
     add("pip-cache", "pip cache", os.path.join(home, ".cache", "pip"), "rm -rf ~/.cache/pip", "rm-dir")
@@ -348,7 +457,7 @@ def measure(items: list[Item], budget: float) -> None:
         if remaining <= 0:
             item.complete = False
             continue
-        if item.id == "trash":
+        if item.action == "trash":
             total, complete = 0, True
             for part in ("files", "info", "expunged"):
                 left = stop - time.monotonic()
@@ -387,11 +496,12 @@ def _owned(path: str) -> bool:
         return False
 
 
-def safe_remove(path: str, home: str, contents_only: bool = False) -> bool:
+def safe_remove(path: str, home: str, contents_only: bool = False, *,
+                uid: int | None = None, trash_mounts: Sequence[str] | None = None) -> bool:
     if os.path.islink(path) or not os.path.isdir(path):
         print(f"  left alone (not a folder): {fmt.home_path(path, home)}")
         return False
-    if not path_allowed(path, home) or not _owned(path):
+    if not path_allowed(path, home, uid=uid, trash_mounts=trash_mounts) or not _owned(path):
         print(f"  refused: {fmt.home_path(path, home)} is not a folder deskcheck may empty")
         return False
     if contents_only:
@@ -427,11 +537,13 @@ def _sudo(interactive: bool) -> list[str]:
     return ["sudo"] if interactive else ["sudo", "-n"]
 
 
-def do(item: Item, home: str, interactive: bool) -> bool:
+def do(item: Item, home: str, interactive: bool, *, uid: int | None = None,
+       trash_mounts: Sequence[str] | None = None) -> bool:
     """Free one item through the fixed table of actions."""
     action = item.action
     if action == "trash":
-        results = [safe_remove(os.path.join(item.path, p), home, contents_only=True)
+        results = [safe_remove(os.path.join(item.path, p), home, contents_only=True,
+                               uid=uid, trash_mounts=trash_mounts)
                    for p in ("files", "info", "expunged") if os.path.isdir(os.path.join(item.path, p))]
         return all(results)
     if action == "rm-dir":
@@ -489,12 +601,31 @@ def _free_bytes(path: str | None) -> int | None:
         return None
 
 
-def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool, width: int | None = None) -> int:
+def _path_matches_disk(path: str | None, host, table: MountTable, disk_filter: Sequence[str]) -> bool:
+    if not disk_filter:
+        return True
+    mount = table.locate(path or "/")
+    if mount is None:
+        return False
+    dev = device_name(host, mount)
+    return any(
+        matches_disk_spec(
+            spec,
+            point=mount.path,
+            display=fmt.home_path(mount.point, host.home),
+            label=mount.label,
+            device=f"/dev/{dev}" if dev else "",
+        )
+        for spec in disk_filter
+    )
+
+
+def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool, width: int | None = None, *,
+        disk_filter: Sequence[str] | None = None) -> int:
     """The modes --clean and --free."""
     from deskcheck import render
     from deskcheck import run as runmod
     from deskcheck.model import Level
-    from deskcheck.mounts import MountTable
 
     wanted: list[str] | None = None
     is_list = False
@@ -516,11 +647,20 @@ def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool, w
 
     table = MountTable.read(host)
     runmod.UNSAFE_PREFIXES[:] = table.unsafe_points()
+    trash_mounts = [
+        m.path for m in dedupe(table.of_class("local", "removable"))
+        if not m.may_hang and not m.readonly
+    ]
     keep = [fmt.expand_home(k["path"], host.home) for k in cfg["keep"]]
-    items = [i for i in safe_items(host, table.touchable) if not under(i.path, keep)]
+    items = [i for i in safe_items(host, table.touchable, mounts=table) if not under(i.path, keep)]
+    if disk_filter:
+        items = [i for i in items if _path_matches_disk(i.path, host, table, disk_filter)]
     print("deskcheck: measuring what can be freed...", file=sys.stderr)
     measure(items, budget=60)
     extra = password_items(host, run, cfg["space"]["journal_keep_mib"])
+    if disk_filter:
+        extra = [i for i in extra if _path_matches_disk("/var", host, table, disk_filter)
+                 or _path_matches_disk("/", host, table, disk_filter)]
     minimum = cfg["space"]["min_mib"] * MIB
     safe = sorted([i for i in items if (i.size or 0) >= minimum], key=lambda i: -(i.size or 0))
     password = sorted([i for i in extra if i.kind == "password" and (i.size or 0) >= minimum],
@@ -575,7 +715,8 @@ def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool, w
                 if len(unknown) == len(wanted):
                     return 3
             chosen = [by_id[w] for w in wanted if w in by_id]
-        return _run_items(chosen, host.home, interactive=False, dry_run=dry_run, style=style, state=state)
+        return _run_items(chosen, host.home, interactive=False, dry_run=dry_run, style=style, state=state,
+                          mounts=table, uid=host.uid, trash_mounts=trash_mounts)
     chosen = []
     for item in safe + password:
         tag = (style.level(Level.NOTICE, "needs your password", bold_elevated=False)
@@ -593,16 +734,44 @@ def act(host, cfg, state, style, clean: bool, free: str | None, dry_run: bool, w
             chosen.append(item)
     if dry_run:
         return 0
-    return _run_items(chosen, host.home, interactive=True, dry_run=False, style=style, state=state)
+    return _run_items(chosen, host.home, interactive=True, dry_run=False, style=style, state=state,
+                      mounts=table, uid=host.uid, trash_mounts=trash_mounts)
 
 
-def _run_items(items: list[Item], home: str, interactive: bool, dry_run: bool, style, state=None) -> int:
+def _touched_disks(items: list[Item], home: str, mounts: MountTable | None) -> list[tuple[str, str]]:
+    """Distinct ``(probe_path, heading)`` pairs for the disks holding ``items``."""
+    if not items:
+        return []
+    if mounts is None:
+        return [(home, "the disk of the home folder")]
+    home_mount = mounts.locate(home)
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for item in items:
+        target = item.path or home
+        mount = mounts.locate(target)
+        key = mount.path if mount is not None else home
+        if key in seen:
+            continue
+        seen.add(key)
+        if mount is None or (home_mount is not None and mount.point == home_mount.point):
+            out.append((home, "the disk of the home folder"))
+        else:
+            shown = fmt.home_path(mount.point, home)
+            out.append((mount.path, display_label(shown, mount.label, "local")))
+    return out
+
+
+def _run_items(items: list[Item], home: str, interactive: bool, dry_run: bool, style, state=None, *,
+               mounts: MountTable | None = None, uid: int | None = None,
+               trash_mounts: Sequence[str] | None = None) -> int:
     from deskcheck.model import Level
 
     g = style.g
     failed = 0
     freed: list[str] = []
-    before = _free_bytes(home)
+    disks = _touched_disks(items, home, mounts)
+    before = {path: _free_bytes(path) for path, _title in disks}
     for item in items:
         size_s = fmt.pad_left(fmt.size(item.size), 9)
         if dry_run:
@@ -611,7 +780,7 @@ def _run_items(items: list[Item], home: str, interactive: bool, dry_run: bool, s
             print(f"             {style.command('$ ' + style.clean(item.command))}")
             continue
         print(f"  {style.muted('freeing')} {style.teal(item.id)}  {style.clean(item.title)}")
-        if do(item, home, interactive):
+        if do(item, home, interactive, uid=uid, trash_mounts=trash_mounts):
             freed.append(item.id)
             print(f"  {style.level(Level.OK, f'{g.ok} freed')} {item.id}")
         else:
@@ -626,10 +795,16 @@ def _run_items(items: list[Item], home: str, interactive: bool, dry_run: bool, s
             for ident in freed:
                 survey["savings"].pop(ident, None)
             state.write_json("scan.json", survey)
-    after = _free_bytes(home)
-    if not dry_run and before is not None and after is not None and items:
-        gained = after - before
-        delta = f" (+{fmt.size(gained)})" if gained > 0 else ""
-        print(f"\nFree space on the disk of the home folder: {fmt.size(before)} {g.arrow} "
-              f"{style.bold(fmt.size(after))}{delta}")
+    if not dry_run and items:
+        printed = False
+        for path, heading in disks:
+            b = before.get(path)
+            a = _free_bytes(path)
+            if b is None or a is None:
+                continue
+            gained = a - b
+            delta = f" (+{fmt.size(gained)})" if gained > 0 else ""
+            lead = "\n" if not printed else ""
+            printed = True
+            print(f"{lead}Free space on {heading}: {fmt.size(b)} {g.arrow} {style.bold(fmt.size(a))}{delta}")
     return 1 if failed else 0

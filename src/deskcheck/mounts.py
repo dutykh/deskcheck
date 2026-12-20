@@ -58,11 +58,246 @@ CLOUD_SOURCES = {
 }
 
 _ESCAPE = re.compile(rb"\\([0-7]{3})")
+_HEX_ESCAPE = re.compile(rb"\\x([0-9a-fA-F]{2})")
 
 
 def unescape(field_bytes: bytes) -> bytes:
     """Undo the octal escapes of mountinfo (\\040 space, \\011 tab, \\012 newline, \\134 \\)."""
     return _ESCAPE.sub(lambda m: bytes([int(m.group(1), 8)]), field_bytes)
+
+
+def unescape_udev(name: str | bytes) -> str:
+    """Undo the \\xHH escapes udev writes into /dev/disk/by-label and /dev/disk/by-partlabel."""
+    raw = os.fsencode(name) if isinstance(name, str) else name
+    decoded = _HEX_ESCAPE.sub(lambda m: bytes([int(m.group(1), 16)]), raw)
+    return decoded.decode("utf-8", "replace")
+
+
+def device_uuids(host) -> dict[str, str]:
+    """Filesystem UUID of each block device basename (e.g. ``nvme0n1p1`` -> UUID)."""
+    folder = host.path("dev", "disk", "by-uuid")
+    out: dict[str, str] = {}
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return out
+    for name in names:
+        try:
+            target = os.readlink(os.path.join(folder, name))
+        except OSError:
+            continue
+        out[os.path.basename(target)] = name
+    return out
+
+
+def device_labels(host) -> dict[str, str]:
+    """Filesystem label of each block device basename (e.g. ``nvme0n1p1`` -> ``work-data``)."""
+    folder = host.path("dev", "disk", "by-label")
+    out: dict[str, str] = {}
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return out
+    for name in names:
+        try:
+            target = os.readlink(os.path.join(folder, name))
+        except OSError:
+            continue
+        out[os.path.basename(target)] = unescape_udev(name)
+    return out
+
+
+def _device_names(host, mount: Mount) -> list[str]:
+    """Candidate block device basenames for a mount, from its source path and major:minor."""
+    names: list[str] = []
+    if mount.source.startswith("/dev/"):
+        try:
+            names.append(os.path.basename(os.path.realpath(host.path(mount.source))))
+        except OSError:
+            pass
+        base = os.path.basename(mount.source)
+        if base and base not in names:
+            names.append(base)
+    try:
+        by_dev = os.path.basename(os.readlink(host.path("sys", "dev", "block", mount.device)))
+        if by_dev and by_dev not in names:
+            names.append(by_dev)
+    except OSError:
+        pass
+    return names
+
+
+def device_name(host, mount: Mount) -> str:
+    """Resolved block device basename for a mount, or empty text when none applies."""
+    names = _device_names(host, mount)
+    return names[0] if names else ""
+
+
+def norm_mount(path: str) -> str:
+    """Normalise a mount point path for comparisons (``/data/`` -> ``/data``, ``/`` stays ``/``)."""
+    text = path.strip()
+    if not text:
+        return ""
+    if text == "/":
+        return "/"
+    return text.rstrip("/") or "/"
+
+
+def display_label(display: str, fs_label: str, klass: str = "local") -> str:
+    """Format a mount row label with its filesystem label and non-local class, avoiding duplicates."""
+    clean_label = fs_label.strip()
+    base = os.path.basename(display.rstrip("/"))
+    if clean_label and base and clean_label.lower() == base.lower():
+        clean_label = ""
+    tags: list[str] = []
+    if clean_label:
+        tags.append(clean_label)
+    if klass and klass != "local":
+        tags.append(klass)
+    return f"{display} ({', '.join(tags)})" if tags else display
+
+
+def matches_disk_spec(spec: str, *, point: str = "", display: str = "", label: str = "",
+                      device: str = "", pool: str = "") -> bool:
+    """Whether a ``--disk`` selector matches a mounted or unmounted disk."""
+    wanted = spec.strip()
+    if not wanted:
+        return False
+    wanted_norm = norm_mount(wanted) if wanted.startswith(("/", "~")) else wanted
+    if point and (wanted == point or wanted_norm == norm_mount(point)):
+        return True
+    if display and (wanted == display or wanted_norm == norm_mount(display)):
+        return True
+    if label and (wanted == label or wanted.lower() == label.lower()):
+        return True
+    if device:
+        dev_base = os.path.basename(device)
+        if wanted in (device, dev_base, f"/dev/{dev_base}"):
+            return True
+    return bool(pool and wanted in (pool, f"pool {pool}"))
+
+
+@dataclass
+class FstabEntry:
+    spec: str
+    point: str
+    fstype: str
+    options: list[str]
+    noauto: bool = False
+    nofail: bool = False
+    automount: bool = False
+    device: str = ""
+    uuid: str = ""
+    label: str = ""
+    attached: bool = False
+
+
+def _resolve_fstab_spec(host, spec: str, uuids: dict[str, str], labels: dict[str, str]) -> tuple[str, str, str, bool]:
+    """Resolve an fstab device specifier without touching any mount point.
+
+    Returns ``(device_path, uuid, label, attached)``.
+    """
+    uuid_by_dev = uuids
+    dev_by_uuid = {u: d for d, u in uuids.items()}
+    dev_by_uuid_lower = {u.lower(): d for d, u in uuids.items()}
+    dev_by_label = {lbl: d for d, lbl in labels.items()}
+    dev_by_label_lower = {lbl.lower(): d for d, lbl in labels.items()}
+
+    if spec.startswith("UUID="):
+        want = spec[5:].strip().strip('"')
+        dev = dev_by_uuid.get(want) or dev_by_uuid_lower.get(want.lower())
+        if dev:
+            return f"/dev/{dev}", want, labels.get(dev, ""), True
+        by_uuid = host.path("dev", "disk", "by-uuid", want)
+        if os.path.exists(by_uuid):
+            try:
+                dev = os.path.basename(os.path.realpath(by_uuid))
+            except OSError:
+                dev = ""
+            return (f"/dev/{dev}" if dev else ""), want, labels.get(dev, ""), True
+        return "", want, "", False
+
+    if spec.startswith("LABEL="):
+        want = spec[6:].strip().strip('"')
+        dev = dev_by_label.get(want) or dev_by_label_lower.get(want.lower())
+        if dev:
+            return f"/dev/{dev}", uuid_by_dev.get(dev, ""), labels.get(dev, want), True
+        return "", "", want, False
+
+    if spec.startswith(("PARTUUID=", "PARTLABEL=")):
+        kind, raw = spec.split("=", 1)
+        want = raw.strip().strip('"')
+        subdir = "by-partuuid" if kind == "PARTUUID" else "by-partlabel"
+        folder = host.path("dev", "disk", subdir)
+        try:
+            for entry in sorted(os.listdir(folder)):
+                decoded = unescape_udev(entry) if kind == "PARTLABEL" else entry
+                if entry == want or decoded == want or entry.lower() == want.lower():
+                    target = os.readlink(os.path.join(folder, entry))
+                    dev = os.path.basename(target)
+                    return f"/dev/{dev}", uuid_by_dev.get(dev, ""), labels.get(dev, ""), True
+        except OSError:
+            pass
+        return "", "", "", False
+
+    if spec.startswith("/dev/"):
+        target_path = host.path(spec)
+        if os.path.exists(target_path):
+            try:
+                dev = os.path.basename(os.path.realpath(target_path))
+            except OSError:
+                dev = os.path.basename(spec)
+            return f"/dev/{dev}", uuid_by_dev.get(dev, ""), labels.get(dev, ""), True
+        return spec, "", "", False
+
+    return "", "", "", False
+
+
+def read_fstab(host) -> list[FstabEntry]:
+    """Local filesystem entries of /etc/fstab (skipping swap, pseudo and network filesystems)."""
+    text = host.read_text("etc", "fstab", default="") or ""
+    if not text.strip():
+        return []
+    uuids = device_uuids(host)
+    labels = device_labels(host)
+    entries: list[FstabEntry] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        spec = unescape(os.fsencode(parts[0])).decode("utf-8", "replace")
+        point = norm_mount(unescape(os.fsencode(parts[1])).decode("utf-8", "replace"))
+        fstype = parts[2]
+        opts = [o.strip() for o in parts[3].split(",") if o.strip()]
+        if not point or point in ("none", "swap") or fstype in ("swap", "ignore"):
+            continue
+        if fstype in PSEUDO_TYPES or fstype in NETWORK_TYPES or fstype in CLOUD_TYPES or fstype.startswith("fuse."):
+            continue
+        if fstype == "auto":
+            if not spec.startswith(("/dev/", "UUID=", "LABEL=", "PARTUUID=", "PARTLABEL=")):
+                continue
+        elif fstype not in LOCAL_TYPES:
+            continue
+        if "bind" in opts or "rbind" in opts:
+            continue
+        device, uuid, label, attached = _resolve_fstab_spec(host, spec, uuids, labels)
+        entries.append(FstabEntry(
+            spec=spec,
+            point=point,
+            fstype=fstype,
+            options=opts,
+            noauto="noauto" in opts,
+            nofail="nofail" in opts,
+            automount=any(o == "x-systemd.automount" or o.startswith("x-systemd.automount") for o in opts),
+            device=device,
+            uuid=uuid,
+            label=label,
+            attached=attached,
+        ))
+    return entries
 
 
 @dataclass
@@ -80,6 +315,7 @@ class Mount:
     klass: str = "pseudo"
     provider: str = ""
     removable: bool = False
+    label: str = ""
     points: list[bytes] = field(default_factory=list)
 
     @property
@@ -273,9 +509,23 @@ class MountTable:
     def read(cls, host) -> MountTable:
         data = host.read_bytes("proc", "self", "mountinfo", default=b"") or b""
         mounts = parse(data)
+        labels = device_labels(host)
         for mount in mounts:
             classify(mount, host.home, host)
+            if mount.klass in ("local", "removable") and labels:
+                for name in _device_names(host, mount):
+                    if name in labels:
+                        mount.label = labels[name]
+                        break
         return cls(mounts=mounts, home=host.home)
+
+    def mounted_devices(self, host) -> set[str]:
+        """Block device basenames backing any currently visible mount."""
+        out: set[str] = set()
+        for mount in self.visible():
+            if mount.klass in ("local", "removable"):
+                out.update(_device_names(host, mount))
+        return out
 
     def visible(self) -> list[Mount]:
         """The mounts a path can reach: of several mounts on one point, the last one."""

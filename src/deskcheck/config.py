@@ -40,6 +40,7 @@ class Opt:
     lo: float | None = None
     hi: float | None = None
     choices: tuple[str, ...] = ()
+    optional: bool = False
 
 
 def _pct(default: float, text: str) -> Opt:
@@ -65,6 +66,7 @@ SCHEMA: dict[str, dict[str, Opt]] = {
         "inode_notice_pct": _pct(80, "inodes in use that give a notice"),
         "inode_warning_pct": _pct(90, "inodes in use that give a warning"),
         "ignore": Opt("strlist", [], "mount points to leave out (shell patterns)"),
+        "all_disks": Opt("bool", False, "also inspect unmounted partitions and unmounted fstab entries"),
         "trend_days": Opt("float", 7, "days of history the forecast is fitted over", 1, 365),
         "trend_min_hours": Opt("float", 36, "span of history the forecast needs", 1, 8760),
         "trend_min_growth_gib": Opt("float", 1.0, "growth within the window before a disk counts as filling", 0),
@@ -184,14 +186,36 @@ KEEP_KEYS: dict[str, Opt] = {
     "path": Opt("str", "", "a folder kept on purpose"),
     "note": Opt("str", "", "why it is kept"),
 }
-ARRAYS: dict[str, dict[str, Opt]] = {"cloud": CLOUD_KEYS, "backup": BACKUP_KEYS, "ack": ACK_KEYS, "keep": KEEP_KEYS}
-REQUIRED = {"cloud": ("name",), "backup": ("name",), "ack": ("key", "reason"), "keep": ("path",)}
+DISK_KEYS: dict[str, Opt] = {
+    "mount": Opt("str", "", "mount point or shell pattern, such as /data"),
+    "label": Opt("str", "", "filesystem label or shell pattern, such as work-data"),
+    "ignore": Opt("bool", None, "true leaves this disk out of the report", optional=True),
+    "required": Opt("bool", None, "true warns whenever this disk is not mounted, even with nofail", optional=True),
+    "scan": Opt("choice", "auto", "whether the folder survey walks this disk: auto, always or never",
+                choices=("auto", "always", "never")),
+    "notice_pct": Opt("float", None, "use that gives a notice", 0, 100, optional=True),
+    "warning_pct": Opt("float", None, "use that gives a warning", 0, 100, optional=True),
+    "critical_pct": Opt("float", None, "use that is critical", 0, 100, optional=True),
+    "warning_free_gib": Opt("float", None, "free space below which a large disk gives a warning", 0, optional=True),
+    "critical_free_gib": Opt("float", None, "free space below which a large disk is critical", 0, optional=True),
+    "inode_notice_pct": Opt("float", None, "inodes in use that give a notice", 0, 100, optional=True),
+    "inode_warning_pct": Opt("float", None, "inodes in use that give a warning", 0, 100, optional=True),
+    "fill_notice_days": Opt("float", None, "days left that give a notice", 0, optional=True),
+    "fill_warning_days": Opt("float", None, "days left that give a warning", 0, optional=True),
+    "fill_critical_days": Opt("float", None, "days left that are critical", 0, optional=True),
+}
+ARRAYS: dict[str, dict[str, Opt]] = {
+    "disk": DISK_KEYS, "cloud": CLOUD_KEYS, "backup": BACKUP_KEYS, "ack": ACK_KEYS, "keep": KEEP_KEYS,
+}
+REQUIRED = {"disk": (), "cloud": ("name",), "backup": ("name",), "ack": ("key", "reason"), "keep": ("path",)}
 ENV_PREFIX = "DESKCHECK_"
 ENV_FIXED = {"DESKCHECK_CONFIG"}
 _LABEL = re.compile(r"[0-9a-f]{16}")
 
 
 def _check(where: str, opt: Opt, value: Any) -> Any:
+    if value is None and opt.optional:
+        return None
     kind = opt.kind
     if kind == "bool":
         if not isinstance(value, bool):
@@ -319,6 +343,20 @@ def _order_checks(values: dict[str, Any]) -> None:
     if load_w > 0 and load_n > load_w:
         raise ConfigError(f"system: load_notice_per_core ⩽ load_warning_per_core must hold, got "
                           f"load_notice_per_core = {load_n:g}, load_warning_per_core = {load_w:g}")
+    for number, entry in enumerate(values["disk"], 1):
+        if not entry["mount"] and not entry["label"]:
+            raise ConfigError(f"disk[{number}]: give a mount point or a label")
+        merged = {**values["disks"], **{k: v for k, v in entry.items() if k in values["disks"] and v is not None}}
+        for keys in (
+            ("notice_pct", "warning_pct", "critical_pct"),
+            ("inode_notice_pct", "inode_warning_pct"),
+            ("critical_free_gib", "warning_free_gib"),
+            ("fill_critical_days", "fill_warning_days", "fill_notice_days"),
+        ):
+            numbers = [merged[k] for k in keys]
+            if numbers != sorted(numbers):
+                raise ConfigError(f"disk[{number}]: {' ⩽ '.join(keys)} must hold, got "
+                                  + ", ".join(f"{k} = {merged[k]:g}" for k in keys))
     for number, entry in enumerate(values["backup"], 1):
         if entry["critical_age_hours"] < entry["max_age_hours"]:
             raise ConfigError(f"backup[{number}]: max_age_hours ⩽ critical_age_hours must hold")
@@ -468,6 +506,58 @@ def dump(values: Mapping[str, Any], comments: bool = True) -> str:
                     if value:
                         lines.append(f"{key} = {dt.date.fromtimestamp(value).isoformat()}")
                     continue
+                if keys[key].optional and value is None:
+                    continue
                 lines.append(f"{key} = {_toml_value(value)}")
             lines.append("")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _norm_mount_pattern(pattern: str) -> str:
+    text = pattern.strip()
+    if text == "/":
+        return "/"
+    return text.rstrip("/") or "/"
+
+
+def disk_settings(cfg: Config | Mapping[str, Any], *, mount: str = "", display: str = "",
+                  label: str = "", allow_unknown_label: bool = False) -> dict[str, Any]:
+    """Effective settings for one disk: ``[disks]`` defaults overlaid by matching ``[[disk]]`` rules."""
+    import fnmatch
+
+    base = dict(cfg["disks"])
+    base.setdefault("ignore_disk", False)
+    base.setdefault("required", False)
+    base.setdefault("scan", "auto")
+    mount_norm = _norm_mount_pattern(mount) if mount else ""
+    display_norm = _norm_mount_pattern(display) if display else ""
+    for rule in cfg["disk"]:
+        want_mount = rule.get("mount") or ""
+        want_label = rule.get("label") or ""
+        if want_mount:
+            pat = _norm_mount_pattern(want_mount)
+            mount_ok = bool(
+                (mount_norm and fnmatch.fnmatchcase(mount_norm, pat))
+                or (display_norm and fnmatch.fnmatchcase(display_norm, pat))
+            )
+            if not mount_ok:
+                continue
+        if want_label:
+            if label:
+                label_ok = fnmatch.fnmatchcase(label, want_label) or fnmatch.fnmatchcase(
+                    label.lower(), want_label.lower()
+                )
+            else:
+                label_ok = bool(want_mount and allow_unknown_label)
+            if not label_ok:
+                continue
+        if rule.get("ignore") is not None:
+            base["ignore_disk"] = bool(rule["ignore"])
+        if rule.get("required") is not None:
+            base["required"] = bool(rule["required"])
+        if rule.get("scan") and rule["scan"] != "auto":
+            base["scan"] = rule["scan"]
+        for key, value in rule.items():
+            if key in cfg["disks"] and value is not None:
+                base[key] = value
+    return base
